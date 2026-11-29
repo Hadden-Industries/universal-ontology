@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "relationships": [
+    {
+      "from": "tooling/markdown/check-planning-markdown.test.js",
+      "target": "docs/development.md",
+      "kind": "reads-resource",
+      "evidence": "runQuality({ root, mode: \"check\", files })",
+      "optional": false,
+      "rationale": "Check formatting, lint and local links for this audited documentation page."
+    }
+  ]
+}
