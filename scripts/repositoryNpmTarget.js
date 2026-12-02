@@ -1,5 +1,5 @@
 /** Project the repository npm selector and locked release tool versions. */
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -101,7 +101,21 @@ export function syncNpmProjections({
   }
 }
 
-if (import.meta.main) {
+/** Use canonical paths so a directory junction can name the Node entry point. */
+function isDirectInvocation() {
+  const entryPoint = process.argv[1];
+  if (!entryPoint) return false;
+  try {
+    return (
+      realpathSync(entryPoint) === realpathSync(fileURLToPath(import.meta.url))
+    );
+  } catch {
+    // An inline Node program can have argv[1] without a script file.
+    return false;
+  }
+}
+
+if (isDirectInvocation()) {
   const arguments_ = process.argv.slice(2);
   if (arguments_.length === 1 && arguments_[0] === "--print") {
     console.log(`npm@${repositoryNpmTarget()}`);

@@ -241,6 +241,26 @@ test("the npm selector prints the manifest pin through a linked checkout", () =>
   }
 });
 
+test("importing the npm selector from an inline Node program does not invoke its CLI", () => {
+  const selector = new URL(
+    "../scripts/repositoryNpmTarget.js",
+    import.meta.url,
+  );
+  expect(
+    execFileSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "--eval",
+        `import ${JSON.stringify(selector.href)}`,
+        "--",
+        "package.json/not-a-script.js",
+      ],
+      { encoding: "utf8" },
+    ),
+  ).toBe("");
+});
+
 test("release npm and build tool projections agree with the repository lock", () => {
   expect(() => syncNpmProjections()).not.toThrow();
 });
