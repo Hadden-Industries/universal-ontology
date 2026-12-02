@@ -1,6 +1,9 @@
 {
   "name": "universal-ontology",
   "version": "1.0.0",
+  "patchedDependencies": {
+    "bcp-47@3.0.0": "patches/bcp-47@3.0.0.patch"
+  },
   "packageManager": "npm@12.2.3",
   "devEngines": {
     "packageManager": {

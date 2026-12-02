@@ -1,0 +1,34 @@
+--- a/lib/parse.js	
++++ b/lib/parse.js	
+@@ -224,8 +224,10 @@
+   /** @type {string | undefined} */
+   let script
+   /** @type {Array<string>} */
+   const variants = []
++  /** @type {Set<string>} */
++  const seenVariants = new Set()
+   let index = 0
+ 
+   // Now, to actually parse, eat what could be a language.
+   while (isAlphabetical(value.charCodeAt(index)) && index < 9) index++
+@@ -333,9 +335,9 @@
+         (size > 3 /* Min variant. */ && isDecimal(value.charCodeAt(start)))
+       ) {
+         const variant = value.slice(start, end)
+ 
+-        if (variants.includes(variant)) {
++        if (seenVariants.has(variant)) {
+           emit(
+             'variant-duplicate',
+             start,
+             end,
+@@ -344,8 +346,9 @@
+               '`, expected each variant at most once'
+           )
+         }
+ 
++        seenVariants.add(variant)
+         variants.push(variant)
+         index = end
+       }
+       // Something else.
