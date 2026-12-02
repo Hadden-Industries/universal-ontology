@@ -174,6 +174,8 @@ test.each([
   "npm@99.2.3-beta.1",
   "npm@99.2.3 & echo injected",
   "npm@099.2.3",
+  "npm@99.2.3\n",
+  "undefined",
 ])("invalid npm selector %j cannot start installation", (selector) => {
   withNpmSelector(selector, (root) => {
     let invoked = false;
@@ -205,23 +207,47 @@ test.each([
   },
 );
 
-test("the release npm projection reports drift and changes only its declared field", () => {
+test("release npm and build tool projections report drift and preserve other fields", () => {
   expect(() => syncNpmProjections()).not.toThrow();
   withNpmSelector("npm@99.2.3", (root) => {
     const directory = join(root, "scripts/distribution");
     mkdirSync(directory, { recursive: true });
     const file = join(directory, "universalOntologyMcpReleaseInputs.json");
-    const original =
-      '{\r\n  "selectedNpmVersion": "1.2.3",\r\n  "sentinel": "unchanged"\r\n}\r\n';
+    const original = [
+      "{",
+      '  "selectedNpmVersion": "1.2.3",',
+      '  "buildToolVersions": {',
+      '    "esbuild": "1.0.0",',
+      '    "tar": "2.0.0"',
+      "  },",
+      '  "sentinel": "unchanged"',
+      "}",
+      "",
+    ].join("\r\n");
     writeFileSync(file, original);
+    writeFileSync(
+      join(root, "package-lock.json"),
+      JSON.stringify({
+        packages: {
+          "node_modules/esbuild": { version: "3.0.0" },
+          "packages/universal-ontology-mcp-server/node_modules/esbuild": {
+            version: "4.0.0",
+          },
+          "node_modules/tar": { version: "5.0.0" },
+        },
+      }),
+    );
     expect(repositoryNpmTarget(root)).toBe("99.2.3");
     expect(() => syncNpmProjections({ root })).toThrow(
-      "Stale release npm projection",
+      "Stale release npm or build tool projection",
     );
     expect(readFileSync(file, "utf8")).toBe(original);
     syncNpmProjections({ root, write: true });
     expect(readFileSync(file, "utf8")).toBe(
-      original.replace('"1.2.3"', '"99.2.3"'),
+      original
+        .replace('"1.2.3"', '"99.2.3"')
+        .replace('"esbuild": "1.0.0"', '"esbuild": "4.0.0"')
+        .replace('"tar": "2.0.0"', '"tar": "5.0.0"'),
     );
     expect(() => syncNpmProjections({ root })).not.toThrow();
   });

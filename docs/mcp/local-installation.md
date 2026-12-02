@@ -271,7 +271,8 @@ GitHub remains only the source of the official GitHub MCP Server dependency and,
 From the repository root, install exactly the locked dependency graph without running dependency lifecycle scripts, then build the canonical single-file bundle:
 
 ```powershell
-$selectedNpm = node -p "require('./package.json').packageManager"
+$selectedNpm = node scripts/repositoryNpmTarget.js --print
+if ($LASTEXITCODE -ne 0) { throw "Could not read the pinned npm version." }
 $actualNpmVersion = npx --yes $selectedNpm --version
 if ("npm@$actualNpmVersion" -cne $selectedNpm) { throw "Expected $selectedNpm." }
 npx --yes $selectedNpm ci --ignore-scripts
@@ -293,7 +294,8 @@ This is a local package-file workflow.
 It does not contact an npm package registry for the Universal Ontology package:
 
 ```powershell
-$selectedNpm = node -p "require('./package.json').packageManager"
+$selectedNpm = node scripts/repositoryNpmTarget.js --print
+if ($LASTEXITCODE -ne 0) { throw "Could not read the pinned npm version." }
 npx --yes $selectedNpm ci --ignore-scripts
 New-Item -ItemType Directory -Path ".\dist\releases" -Force | Out-Null
 npx --yes $selectedNpm run pack:mcp-package
@@ -322,7 +324,8 @@ The archive builder downloads the exact Node.js runtime declared in `scripts/dis
 Select one of `windows-x64`, `linux-x64`, `linux-arm64`, `macos-x64`, or `macos-arm64`:
 
 ```powershell
-$selectedNpm = node -p "require('./package.json').packageManager"
+$selectedNpm = node scripts/repositoryNpmTarget.js --print
+if ($LASTEXITCODE -ne 0) { throw "Could not read the pinned npm version." }
 npx --yes $selectedNpm ci --ignore-scripts
 npx --yes $selectedNpm run build:mcp-package
 npx --yes $selectedNpm run build:mcp-platform-archives -- --target=windows-x64
@@ -359,7 +362,8 @@ The image is local development output.
 Build it from the checkout and do not assign or resolve a remote registry name:
 
 ```powershell
-$selectedNpm = node -p "require('./package.json').packageManager"
+$selectedNpm = node scripts/repositoryNpmTarget.js --print
+if ($LASTEXITCODE -ne 0) { throw "Could not read the pinned npm version." }
 npx --yes $selectedNpm ci --ignore-scripts
 npx --yes $selectedNpm run build:mcp-package
 docker build --tag universal-ontology-mcp-server:development packages/universal-ontology-mcp-server
@@ -509,7 +513,8 @@ See the [context guide](ontology-context.md) for exact definition-source filteri
 Build the bundle and let the Codex CLI record its absolute entry path:
 
 ```powershell
-$selectedNpm = node -p "require('./package.json').packageManager"
+$selectedNpm = node scripts/repositoryNpmTarget.js --print
+if ($LASTEXITCODE -ne 0) { throw "Could not read the pinned npm version." }
 npx --yes $selectedNpm ci --ignore-scripts
 npx --yes $selectedNpm run build:mcp-package
 $serverEntryPath = (Resolve-Path ".\packages\universal-ontology-mcp-server\dist\universal-ontology-mcp-server.mjs").Path
@@ -745,7 +750,8 @@ For an independent HTTP-adapter check, verify the actual locally packed server a
 This test fresh-installs the tarball, starts an ephemeral origin on `127.0.0.1`, passes the explicit HTTP source, `--artifact-base-url`, and `--allow-insecure-loopback-artifact-origin`, performs the `Person` MCP call, and removes the fixture afterward:
 
 ```powershell
-$selectedNpm = node -p "require('./package.json').packageManager"
+$selectedNpm = node scripts/repositoryNpmTarget.js --print
+if ($LASTEXITCODE -ne 0) { throw "Could not read the pinned npm version." }
 npx --yes $selectedNpm test -- --runInBand tests/distribution/universal-ontology-mcp-npm-package.test.js
 ```
 

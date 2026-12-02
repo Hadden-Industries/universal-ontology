@@ -18,6 +18,7 @@ import dependencies from "../../../docs/uml/qualification-dependencies.v1.json" 
 import corpus from "../../../docs/uml/corpus.v1.json" with { type: "json" };
 import { assertLosslessOntologyLoad } from "../../ontology/assertLosslessOntologyLoad.js";
 import { verifyFullOntologyBuild } from "../../build/fullOntologyAssets.js";
+import { readLockedDistributions } from "../../setUpDevelopmentEnvironment.js";
 import { exportOntologyUmlXmi } from "../exportOntologyUmlXmi.js";
 import { recoverOntologyMetadata } from "../recoverOntologyMetadata.js";
 import { compareOntologyMetadata } from "./compareOntologyMetadata.js";
@@ -50,6 +51,29 @@ async function run(executable, args, timeout = 180000) {
     maxBuffer: 64 * 1024 * 1024,
     windowsHide: true,
   });
+}
+
+export async function verifyLockedUmlPythonDependency(lockBytes) {
+  const { name } = dependencies.existingPythonRequirement;
+  const version = readLockedDistributions(lockBytes.toString("utf8")).get(name);
+  if (!version) throw new Error(`Missing ${name} pin in the Python lock.`);
+  const { stdout } = await run(
+    process.execPath,
+    [
+      join(repository, "scripts/runRepositoryPython.js"),
+      "-I",
+      "-c",
+      "from importlib.metadata import version; import sys; print(version(sys.argv[1]))",
+      name,
+    ],
+    10000,
+  );
+  const installedVersion = stdout.trim();
+  if (installedVersion !== version)
+    throw new Error(
+      `${name} is installed at ${installedVersion} but locked at ${version}.`,
+    );
+  return { name, version, lockSha256: digest(lockBytes) };
 }
 
 /** Acquire only explicit, pinned qualification inputs, never an environment install. */
@@ -219,6 +243,11 @@ export async function qualifyOntologyUmlXmi(
     repositoryDirectory,
     outputDirectory: outputRoot,
   });
+  const pythonReaderDependency = await verifyLockedUmlPythonDependency(
+    await readFile(
+      join(repository, dependencies.existingPythonRequirement.source),
+    ),
+  );
   const dependencyDirectory = resolve(values.dependencies);
   await mkdir(dependencyDirectory, { recursive: true });
   if ((await lstat(dependencyDirectory)).isSymbolicLink())
@@ -230,10 +259,23 @@ export async function qualifyOntologyUmlXmi(
   );
   const report = join(workspace, "qualification.jsonl");
   const java = await run("java", ["--version"], 10000);
-  await appendFile(
-    report,
-    `${JSON.stringify({ kind: "context", dependency: await selectedDependency(), dependencyManifestSha256: digest(await readFile(new URL("../../../docs/uml/qualification-dependencies.v1.json", import.meta.url))), java: java.stdout.trim(), scope: "Native UML/profile validation plus independent core loading; no deployment or tool re-export claim" })}\n`,
-  );
+  const context = {
+    kind: "context",
+    dependency: await selectedDependency(),
+    dependencyManifestSha256: digest(
+      await readFile(
+        new URL(
+          "../../../docs/uml/qualification-dependencies.v1.json",
+          import.meta.url,
+        ),
+      ),
+    ),
+    pythonReaderDependency,
+    java: java.stdout.trim(),
+    scope:
+      "Native UML/profile validation plus independent core loading; no deployment or tool re-export claim",
+  };
+  await appendFile(report, `${JSON.stringify(context)}\n`);
   const cases = corpus.fixtures.map((fixture) => ({
     ...fixture,
     source: join(resolve(values["corpus-root"]), fixture.path),
@@ -296,6 +338,7 @@ export async function qualifyOntologyUmlXmi(
       result.nativeDiagnostics = native.stderr;
       const core = await run(process.execPath, [
         join(repository, "scripts/runRepositoryPython.js"),
+        "-I",
         fileURLToPath(new URL("./read_uml_core.py", import.meta.url)),
         "--dependencies",
         dependencyDirectory,

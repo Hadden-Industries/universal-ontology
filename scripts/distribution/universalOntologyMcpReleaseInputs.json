@@ -129,7 +129,7 @@
   ],
   "buildToolVersions": {
     "esbuild": "0.28.2",
-    "tar": "7.5.22",
+    "tar": "8.0.5",
     "yazl": "3.3.1",
     "yauzl": "3.4.0",
     "ajv": "8.20.0",

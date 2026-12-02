@@ -1,23 +1,25 @@
-/** The root packageManager selector owns reproducible CI and release npm. */
+/** Project the repository npm selector and locked release tool versions. */
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
+const STABLE_VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u;
 
 /** Read only an exact stable npm selector, including during cold CI bootstrap. */
 export function repositoryNpmTarget(root = repositoryRoot) {
   const { packageManager } = JSON.parse(
     readFileSync(join(root, "package.json"), "utf8"),
   );
-  const match = /^npm@((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$/u.exec(
-    packageManager,
-  );
-  if (!match)
+  const version =
+    typeof packageManager === "string" && packageManager.startsWith("npm@")
+      ? packageManager.slice(4)
+      : "";
+  if (!STABLE_VERSION.test(version) || version !== version.trim())
     throw new Error(
       "package.json.packageManager must select an exact stable npm version.",
     );
-  return match[1];
+  return version;
 }
 
 /** Check or narrowly regenerate the release projection; preserve every other byte. */
@@ -31,8 +33,26 @@ export function syncNpmProjections({
     "scripts/distribution/universalOntologyMcpReleaseInputs.json",
   );
   const source = readFileSync(target, "utf8");
+  const { buildToolVersions } = JSON.parse(source);
+  const { packages } = JSON.parse(
+    readFileSync(join(root, "package-lock.json"), "utf8"),
+  );
+  const lockedToolVersions = Object.keys(buildToolVersions).map((name) => {
+    const rootTool = packages[`node_modules/${name}`];
+    const tool =
+      name === "esbuild"
+        ? (packages[
+            "packages/universal-ontology-mcp-server/node_modules/esbuild"
+          ] ?? rootTool)
+        : rootTool;
+    if (typeof tool?.version !== "string" || !STABLE_VERSION.test(tool.version))
+      throw new Error(
+        `Missing exact release tool version for ${name} in npm lock.`,
+      );
+    return `    ${JSON.stringify(name)}: "${tool.version}"`;
+  });
   let count = 0;
-  const updated = source.replace(
+  const selectedNpm = source.replace(
     /^( {2}"selectedNpmVersion": ")[^"]+(",\r?)$/gmu,
     (_line, prefix, suffix) => {
       count++;
@@ -41,10 +61,18 @@ export function syncNpmProjections({
   );
   if (count !== 1)
     throw new Error("Expected exactly one release npm projection.");
+  const buildTools =
+    /^( {2}"buildToolVersions": \{\r?\n)[\s\S]*?(^ {2}\},?\r?$)/mu;
+  if (!buildTools.test(selectedNpm))
+    throw new Error("Expected a release build tool projection.");
+  const updated = selectedNpm.replace(buildTools, (_match, prefix, suffix) => {
+    const endOfLine = prefix.endsWith("\r\n") ? "\r\n" : "\n";
+    return `${prefix}${lockedToolVersions.join(`,${endOfLine}`)}${endOfLine}${suffix}`;
+  });
   if (source !== updated) {
     if (!write)
       throw new Error(
-        "Stale release npm projection; run node scripts/repositoryNpmTarget.js --write.",
+        "Stale release npm or build tool projection; run node scripts/repositoryNpmTarget.js --write.",
       );
     writeFileSync(target, updated);
   }
@@ -54,9 +82,12 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(resolve(process.argv[1])).href
 ) {
-  if (
-    process.argv.slice(2).some((arg) => arg !== "--write" && arg !== "--check")
-  )
-    throw new Error("Use --check or --write.");
-  syncNpmProjections({ write: process.argv.includes("--write") });
+  const arguments_ = process.argv.slice(2);
+  if (arguments_.length === 1 && arguments_[0] === "--print") {
+    console.log(`npm@${repositoryNpmTarget()}`);
+  } else {
+    if (arguments_.some((arg) => arg !== "--write" && arg !== "--check"))
+      throw new Error("Use --check, --write or --print.");
+    syncNpmProjections({ write: arguments_.includes("--write") });
+  }
 }

@@ -5,6 +5,7 @@ UNIVERSAL_ONTOLOGY_JENA_HOME and UNIVERSAL_ONTOLOGY_JAVA_HOME the tests are
 skipped and the skip is a recorded gap, not a pass.
 """
 
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -146,13 +147,24 @@ class CreatedTimestampCrossEngineTest(unittest.TestCase):
             "JENA_VERSION"
         ]
         java_version = (
-            (REPOSITORY_ROOT / ".java-version")
-            .read_text(encoding="utf-8")
-            .strip()
-            .partition("+")[0]
+            (REPOSITORY_ROOT / ".java-version").read_text(encoding="utf-8").strip()
+        )
+        settings = subprocess.run(
+            [str(self.runtime.java), "-XshowSettings:properties", "-version"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        runtime_version = next(
+            (
+                line.partition("=")[2].strip()
+                for line in settings.stderr.splitlines()
+                if line.strip().startswith("java.runtime.version =")
+            ),
+            "",
         )
         self.assertEqual(identity["jena"], jena_version)
-        self.assertIn(f'"{java_version}"', identity["java"])
+        self.assertEqual(runtime_version.removesuffix("-LTS"), java_version)
 
 
 if __name__ == "__main__":

@@ -122,9 +122,15 @@ describe("Universal Ontology MCP operator documentation", () => {
 
   test("documents every permitted unpublished installation form and its integrity boundary", () => {
     expect(localInstallationGuide).toMatch(/source checkout/iu);
-    expect(localInstallationGuide).toContain(
-      `$selectedNpm = node -p "require('./package.json').packageManager"`,
-    );
+    for (const [, block] of localInstallationGuide.matchAll(
+      /^```powershell\r?\n([\s\S]*?)^```/gmu,
+    )) {
+      const npmCommand = block.indexOf(SELECTED_NPM_COMMAND);
+      if (npmCommand === -1) continue;
+      expect(block.slice(0, npmCommand)).toMatch(
+        /\$selectedNpm = node scripts\/repositoryNpmTarget\.js --print\r?\nif \(\$LASTEXITCODE -ne 0\) \{ throw /u,
+      );
+    }
     expect(localInstallationGuide).toContain(
       `${SELECTED_NPM_COMMAND} run build:mcp-package`,
     );

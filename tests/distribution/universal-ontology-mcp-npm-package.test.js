@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { Buffer } from "node:buffer";
 import { tmpdir } from "node:os";
-import { join, relative, resolve, sep } from "node:path";
+import { basename, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
@@ -69,6 +69,10 @@ async function assertPackedJson(bytes, selected, passed) {
 }
 
 const ROOT_PACKAGE_JSON_URL = new URL("../../package.json", import.meta.url);
+const ROOT_PACKAGE_LOCK_URL = new URL(
+  "../../package-lock.json",
+  import.meta.url,
+);
 const PUBLIC_PACKAGE_DIRECTORY_URL = new URL(
   "../../packages/universal-ontology-mcp-server/",
   import.meta.url,
@@ -411,6 +415,62 @@ describe("public Universal Ontology MCP npm package", () => {
     );
     expect(rootPackage.dependencies).not.toHaveProperty(
       "@modelcontextprotocol/node",
+    );
+  });
+
+  test("shared workspace dependencies reuse the root selection without subtree overrides", async () => {
+    const [rootPackage, { packages }] = await Promise.all([
+      readJsonDocument(ROOT_PACKAGE_JSON_URL),
+      readJsonDocument(ROOT_PACKAGE_LOCK_URL),
+    ]);
+    const shared = {
+      ...rootPackage.dependencies,
+      ...rootPackage.devDependencies,
+    };
+    for (const workspacePath of rootPackage.workspaces) {
+      const { dependencies, devDependencies } = packages[workspacePath];
+      for (const [name, declared] of Object.entries({
+        ...dependencies,
+        ...devDependencies,
+      })) {
+        if (!Object.hasOwn(shared, name)) continue;
+        expect(declared).toBe("*");
+        expect(packages[`node_modules/${name}`]).toBeDefined();
+        expect(
+          packages[`${workspacePath}/node_modules/${name}`],
+        ).toBeUndefined();
+        expect(rootPackage.overrides[name]).toBeUndefined();
+        expect(
+          rootPackage.overrides[basename(workspacePath)]?.[name],
+        ).toBeUndefined();
+        const linkedWorkspace = rootPackage.workspaces.find(
+          (path) => basename(path) === name,
+        );
+        if (linkedWorkspace)
+          expect(packages[`node_modules/${name}`]).toMatchObject({
+            link: true,
+            resolved: linkedWorkspace,
+          });
+      }
+    }
+  });
+
+  test("the Markdown Quality alias keeps its publisher separate from ordinary picomatch consumers", async () => {
+    const { packages } = await readJsonDocument(ROOT_PACKAGE_LOCK_URL);
+    const markdownQuality = "node_modules/@hadden-industries/markdown-quality";
+    expect(packages[markdownQuality].dependencies.picomatch).toMatch(
+      /^npm:@ryotsu\/picomatch@/u,
+    );
+    expect(packages["node_modules/picomatch"].resolved).toMatch(
+      /^https:\/\/registry\.npmjs\.org\/picomatch\/-\/picomatch-/u,
+    );
+    expect(packages[`${markdownQuality}/node_modules/picomatch`]).toMatchObject(
+      {
+        name: "@ryotsu/picomatch",
+        resolved: expect.stringMatching(
+          /^https:\/\/registry\.npmjs\.org\/@ryotsu\/picomatch\/-\/picomatch-/u,
+        ),
+      },
     );
   });
 

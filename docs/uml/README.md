@@ -129,8 +129,8 @@ Subject/predicate, node kind, lexical text, datatype, language and complete axio
 
 Unspecified anonymous RDF contexts fail explicitly.
 It does not certify arbitrary RDF graphs or syntax reconstruction.
-The upstream parser currently merges different reification groups for the same base triple.
-A negative test retains this limitation and the oracle reports its attachment difference; it is not relabelled as a pass.
+The equal-base reification fixture confirms that OwlAPI preserves the two annotation groups and their distinct attachments to the same base triple.
+The oracle also detects attachment differences in deliberately corrupted recovery data.
 
 ## Conservative readable projection
 
@@ -184,6 +184,7 @@ Acquisition uses explicit HTTPS origins, time/byte limits and no redirects; it i
 Java reads only the input and registered local classpath bundles; PyEcore reads only its two registered metamodel files.
 XML consumers reject DTD/entity/network resolution.
 Python uses the existing repository .venv with process-local wheel imports.
+Qualification checks the installed lxml version against the repository lock before running a reader.
 
 Limits are 256 MiB XML, 64 MiB canonical structure, 500,000 preservation records, 128 nested levels, 3,000,000 XML elements, 2 MiB per attribute and 120 seconds canonicalization.
 
@@ -201,7 +202,8 @@ Those pilots are scoped evidence, not the final all-case qualification or a depl
 ## Rights and dependency disposition
 
 UO's existing project license and source attribution remain in place.
-OwlAPI remains a build-time AGPL dependency; its selected Git payload and transitive lock are retained.
+OwlAPI is a build-time AGPL dependency.
+The root manifest selects its npm release and the lockfile records its archive integrity and transitive dependencies.
 No new exporter package, desktop application or modified third-party binary is redistributed.
 
 Qualification-only Eclipse UML2/EMF JAR manifests declare EPL-2.0.
