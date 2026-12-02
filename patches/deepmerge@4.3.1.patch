@@ -1,0 +1,18 @@
+--- a/dist/cjs.js	
++++ b/dist/cjs.js	
+@@ -57,9 +57,14 @@
+ 		: []
+ }
+ 
+ function getKeys(target) {
+-	return Object.keys(target).concat(getEnumerableOwnPropertySymbols(target))
++	// Exclude the prototype setter from both input copies.
++	return Object.keys(target)
++		.concat(getEnumerableOwnPropertySymbols(target))
++		.filter(function (key) {
++			return key !== '__proto__'
++		})
+ }
+ 
+ function propertyIsOnObject(object, property) {
+ 	try {

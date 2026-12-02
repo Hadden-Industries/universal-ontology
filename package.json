@@ -2,7 +2,8 @@
   "name": "universal-ontology",
   "version": "1.0.0",
   "patchedDependencies": {
-    "bcp-47@3.0.0": "patches/bcp-47@3.0.0.patch"
+    "bcp-47@3.0.0": "patches/bcp-47@3.0.0.patch",
+    "deepmerge@4.3.1": "patches/deepmerge@4.3.1.patch"
   },
   "packageManager": "npm@12.2.3",
   "devEngines": {
@@ -99,7 +100,6 @@
     "ajv": ">=8.20.0",
     "ajv-formats": ">=3.0.1",
     "braces": "file:vendor/braces",
-    "deepmerge": "file:vendor/deepmerge",
     "eslint": ">=10.16.0",
     "eslint-config-prettier": ">=10.1.9",
     "globals": ">=17.15.0",
@@ -131,7 +131,6 @@
       "katex": "0.19.1"
     },
     "braces": "$braces",
-    "deepmerge": "$deepmerge",
     "glob": ">=15.0.0",
     "minimatch": ">=11.0.10",
     "@istanbuljs/load-nyc-config@1.1.0": {

@@ -1,16 +1,39 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { realpathSync } from "node:fs";
+import { dirname, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
-const merge = require("deepmerge");
+const fromJest = createRequire(require.resolve("jest-config"));
+const merge = fromJest("deepmerge");
 const { mergeConfig } = require("jest-config");
 
-test("Jest resolves the tracked private backport", () => {
-  const fromJest = createRequire(require.resolve("jest-config"));
-  expect(realpathSync(fromJest.resolve("deepmerge"))).toBe(
-    fileURLToPath(new URL("../vendor/deepmerge/index.cjs", import.meta.url)),
+const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
+
+test("Jest loads the lockfile-patched Deepmerge registry package", () => {
+  const packagePath = fromJest.resolve("deepmerge/package.json");
+  const { name, version } = readJson(packagePath);
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const location = relative(root, dirname(packagePath)).split(sep).join("/");
+  const { patchedDependencies } = readJson(
+    new URL("../package.json", import.meta.url),
   );
+  const { packages } = readJson(
+    new URL("../package-lock.json", import.meta.url),
+  );
+
+  expect(name).toBe("deepmerge");
+  expect(packages[location]?.version).toBe(version);
+  const patch = patchedDependencies[`${name}@${version}`];
+  expect(patch).toBeDefined();
+  const integrity = createHash("sha512")
+    .update(readFileSync(new URL(`../${patch}`, import.meta.url)))
+    .digest("base64");
+  expect(packages[location].patched).toEqual({
+    path: patch,
+    integrity: `sha512-${integrity}`,
+  });
 });
 
 function prototypeKey() {

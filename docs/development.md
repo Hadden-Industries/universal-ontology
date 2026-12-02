@@ -50,9 +50,18 @@ The root `picomatch` declaration selects the upstream package.
 Markdown Quality uses its separately named fork in its own dependency path.
 
 A dependency without a stable release uses its explicitly accepted prerelease.
-Local `file:` sources, including the vendored Braces and deepmerge repairs, preserve their source identities.
-The private [deepmerge backport](../vendor/deepmerge/README.md) protects Jest configuration merging without installation scripts.
-Its regression suite checks Jest's installed resolution, both input-copy loops and ordinary merge behavior.
+Local `file:` sources, including the vendored Braces repair, preserve their source identities.
+
+The [Deepmerge patch](../patches/deepmerge@4.3.1.patch) preserves the CommonJS backport used when Jest merges configuration.
+npm applies it during installation, including installs that use `--ignore-scripts`.
+The patch targets `dist/cjs.js` from the [MIT-licensed Deepmerge 4.3.1 npm artifact](https://registry.npmjs.org/deepmerge/-/deepmerge-4.3.1.tgz) and carries forward the guard from [WebVOWL commit fad2d459](https://github.com/Hadden-Industries/webvowl/commit/fad2d4599101eabc82d7c8d39d54cd0641c47a40).
+The lockfile records the registry archive and patch SHA-512 integrities.
+The original CommonJS file's SHA-256 is `2e5160f84a1141bd927264afe4d15766f1e6cf07daef182b37ff53fea121de7d`.
+The artifact supplies the upstream license and declarations.
+The [regression suite](../tests/deepmerge-dependency.test.js) checks Jest's installed resolution, the lockfile patch metadata, both input-copy loops, and ordinary merge behavior.
+Run it with `npm test -- --runInBand tests/deepmerge-dependency.test.js`.
+When upgrading the dependency, retire the patch once the Jest-resolved entry point passes these regressions on its own.
+
 OwlAPI is an owner-approved exception to registry ranges: `devDependencies.owlapi` in the root `package.json` is its sole editable source/version selector.
 
 Use either `git+https://github.com/OWNER/REPOSITORY.git#FULL_40_CHARACTER_COMMIT` or `npm:PACKAGE_NAME@EXACT_VERSION`, including an exact prerelease when selected.
