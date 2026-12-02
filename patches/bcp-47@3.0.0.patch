@@ -1,34 +1,36 @@
---- a/lib/parse.js	
-+++ b/lib/parse.js	
-@@ -224,8 +224,10 @@
-   /** @type {string | undefined} */
+diff --git a/lib/parse.js b/lib/parse.js
+index 9c36ad0..1f9bfeb 100644
+--- a/lib/parse.js
++++ b/lib/parse.js
+@@ -225,6 +225,8 @@ export function parse(tag, options) {
    let script
    /** @type {Array<string>} */
    const variants = []
-+  /** @type {Set<string>} */
-+  const seenVariants = new Set()
++  /** @type {Set<string> | undefined} */
++  let seenVariants
    let index = 0
  
    // Now, to actually parse, eat what could be a language.
-   while (isAlphabetical(value.charCodeAt(index)) && index < 9) index++
-@@ -333,9 +335,9 @@
-         (size > 3 /* Min variant. */ && isDecimal(value.charCodeAt(start)))
+@@ -334,7 +336,13 @@ export function parse(tag, options) {
        ) {
          const variant = value.slice(start, end)
  
 -        if (variants.includes(variant)) {
-+        if (seenVariants.has(variant)) {
++        // Scan only the first four entries, then create the index once.
++        const duplicate =
++          variants.length < 4
++            ? variants.includes(variant)
++            : (seenVariants ??= new Set(variants)).has(variant)
++
++        if (duplicate) {
            emit(
              'variant-duplicate',
              start,
-             end,
-@@ -344,8 +346,9 @@
-               '`, expected each variant at most once'
+@@ -345,6 +353,7 @@ export function parse(tag, options) {
            )
          }
  
-+        seenVariants.add(variant)
++        seenVariants?.add(variant)
          variants.push(variant)
          index = end
        }
-       // Something else.
