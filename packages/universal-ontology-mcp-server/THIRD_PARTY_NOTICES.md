@@ -498,7 +498,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## @hyperjump/uri 1.3.9
+## @hyperjump/uri 1.4.1
 
 License: MIT
 
@@ -708,7 +708,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## bcp-47 2.1.2
+## bcp-47 3.0.0
 
 License: MIT
 
@@ -880,7 +880,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-## @hadden-industries/owlapi 0.1.0-rc.3
+## @hadden-industries/owlapi 0.1.0
 
 License: AGPL-3.0-only
 
@@ -1168,8 +1168,8 @@ The private JSON-LD provider bundle reuses jsonld 9.0.0 and its bundled
 dependencies, with a generated Rolldown runtime. The build manifest identifies
 every included component and version. Their licence terms and notices are under
 internal/parsing/jsonld/provider/licenses/. The jsonld source change exposes
-the context-count control; the versioned build manifest records its complete
-two-file patch, original input digests, bundled components and output identity.
+the context-count and RDF emission controls. The versioned manifest records
+the patch, original input digests, bundled components and output identity.
 Neither this NOTICE nor the package licence replaces those upstream terms.
 ```
 
@@ -1527,7 +1527,7 @@ IN THE SOFTWARE.
 """
 ```
 
-## relative-to-absolute-iri 1.0.8
+## relative-to-absolute-iri 1.0.9
 
 License: MIT
 
@@ -1587,7 +1587,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-## string_decoder 1.3.0
+## string_decoder 1.4.0
 
 License: MIT
 
@@ -2041,7 +2041,7 @@ ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-## rolldown 1.2.13
+## rolldown 1.3.4
 
 License: MIT
 

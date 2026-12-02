@@ -1,6 +1,6 @@
 {
   "releaseInputFormatVersion": 1,
-  "selectedNpmVersion": "12.2.2",
+  "selectedNpmVersion": "12.2.3",
   "modelContextProtocol": {
     "revision": "2026-07-28",
     "registrySchemaVersion": "2025-12-11",
@@ -13,8 +13,8 @@
     "zodVersion": "4.6.7"
   },
   "nodeRuntime": {
-    "version": "26.13.1",
-    "bundledNpmVersion": "11.20.0",
+    "version": "26.14.0",
+    "bundledNpmVersion": "11.21.3",
     "downloadTimeoutMilliseconds": 120000,
     "compressedArchiveMaximumByteSize": 134217728,
     "runtimeExecutableMaximumByteSize": 167772160,
@@ -23,56 +23,56 @@
       {
         "targetName": "linux-x64",
         "runnerLabel": "ubuntu-26.04",
-        "runtimeArchiveUrl": "https://nodejs.org/dist/v26.13.1/node-v26.13.1-linux-x64.tar.gz",
-        "runtimeArchiveSha256": "518674de2b621728a5e4486f5fb3b7d2900bb3cc4aa97969edaa463db99f9778",
+        "runtimeArchiveUrl": "https://nodejs.org/dist/v26.14.0/node-v26.14.0-linux-x64.tar.gz",
+        "runtimeArchiveSha256": "a7fa9204c3f21869de0e3e6658ad8fbd119ade99de373d5791c3b72a7f34341c",
         "upstreamArchiveFormat": "tar.gz",
         "releaseArchiveFormat": "tar.gz",
-        "upstreamRuntimeExecutablePath": "node-v26.13.1-linux-x64/bin/node",
-        "upstreamRuntimeLicensePath": "node-v26.13.1-linux-x64/LICENSE",
+        "upstreamRuntimeExecutablePath": "node-v26.14.0-linux-x64/bin/node",
+        "upstreamRuntimeLicensePath": "node-v26.14.0-linux-x64/LICENSE",
         "packagedRuntimeExecutablePath": "runtime/bin/node"
       },
       {
         "targetName": "linux-arm64",
         "runnerLabel": "ubuntu-26.04-arm",
-        "runtimeArchiveUrl": "https://nodejs.org/dist/v26.13.1/node-v26.13.1-linux-arm64.tar.gz",
-        "runtimeArchiveSha256": "80a330b35415382878df18d41afbd106ea89bfb3be0087d6608e289a14c5cc7d",
+        "runtimeArchiveUrl": "https://nodejs.org/dist/v26.14.0/node-v26.14.0-linux-arm64.tar.gz",
+        "runtimeArchiveSha256": "206121672327663b8b41d73a3a72bd412f4e5d336aad55cbdb3abe4af06787c7",
         "upstreamArchiveFormat": "tar.gz",
         "releaseArchiveFormat": "tar.gz",
-        "upstreamRuntimeExecutablePath": "node-v26.13.1-linux-arm64/bin/node",
-        "upstreamRuntimeLicensePath": "node-v26.13.1-linux-arm64/LICENSE",
+        "upstreamRuntimeExecutablePath": "node-v26.14.0-linux-arm64/bin/node",
+        "upstreamRuntimeLicensePath": "node-v26.14.0-linux-arm64/LICENSE",
         "packagedRuntimeExecutablePath": "runtime/bin/node"
       },
       {
         "targetName": "macos-x64",
         "runnerLabel": "macos-15-intel",
-        "runtimeArchiveUrl": "https://nodejs.org/dist/v26.13.1/node-v26.13.1-darwin-x64.tar.gz",
-        "runtimeArchiveSha256": "82bb96078a24ca50b9c9a38f2379e6be6d87171fcd400fc14c8934b3bce96e2f",
+        "runtimeArchiveUrl": "https://nodejs.org/dist/v26.14.0/node-v26.14.0-darwin-x64.tar.gz",
+        "runtimeArchiveSha256": "beb83702da2b17cef03a9b714ece776ccdc4cc424c21d6403e4f5d12d9a74ce8",
         "upstreamArchiveFormat": "tar.gz",
         "releaseArchiveFormat": "tar.gz",
-        "upstreamRuntimeExecutablePath": "node-v26.13.1-darwin-x64/bin/node",
-        "upstreamRuntimeLicensePath": "node-v26.13.1-darwin-x64/LICENSE",
+        "upstreamRuntimeExecutablePath": "node-v26.14.0-darwin-x64/bin/node",
+        "upstreamRuntimeLicensePath": "node-v26.14.0-darwin-x64/LICENSE",
         "packagedRuntimeExecutablePath": "runtime/bin/node"
       },
       {
         "targetName": "macos-arm64",
         "runnerLabel": "macos-15",
-        "runtimeArchiveUrl": "https://nodejs.org/dist/v26.13.1/node-v26.13.1-darwin-arm64.tar.gz",
-        "runtimeArchiveSha256": "aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735",
+        "runtimeArchiveUrl": "https://nodejs.org/dist/v26.14.0/node-v26.14.0-darwin-arm64.tar.gz",
+        "runtimeArchiveSha256": "1c65aaa7d4f1a86e3448f09c536ea45f6e23e2ef472390eee080e9a8deb9a1fe",
         "upstreamArchiveFormat": "tar.gz",
         "releaseArchiveFormat": "tar.gz",
-        "upstreamRuntimeExecutablePath": "node-v26.13.1-darwin-arm64/bin/node",
-        "upstreamRuntimeLicensePath": "node-v26.13.1-darwin-arm64/LICENSE",
+        "upstreamRuntimeExecutablePath": "node-v26.14.0-darwin-arm64/bin/node",
+        "upstreamRuntimeLicensePath": "node-v26.14.0-darwin-arm64/LICENSE",
         "packagedRuntimeExecutablePath": "runtime/bin/node"
       },
       {
         "targetName": "windows-x64",
         "runnerLabel": "windows-2025",
-        "runtimeArchiveUrl": "https://nodejs.org/dist/v26.13.1/node-v26.13.1-win-x64.zip",
-        "runtimeArchiveSha256": "e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7",
+        "runtimeArchiveUrl": "https://nodejs.org/dist/v26.14.0/node-v26.14.0-win-x64.zip",
+        "runtimeArchiveSha256": "3a86e25cddbf8d669289f91130c59ba6b0d4a0f4726a5a1d85f26ea50806920c",
         "upstreamArchiveFormat": "zip",
         "releaseArchiveFormat": "zip",
-        "upstreamRuntimeExecutablePath": "node-v26.13.1-win-x64/node.exe",
-        "upstreamRuntimeLicensePath": "node-v26.13.1-win-x64/LICENSE",
+        "upstreamRuntimeExecutablePath": "node-v26.14.0-win-x64/node.exe",
+        "upstreamRuntimeLicensePath": "node-v26.14.0-win-x64/LICENSE",
         "packagedRuntimeExecutablePath": "runtime/node.exe"
       }
     ]
@@ -137,13 +137,13 @@
     "yaml": "2.9.1"
   },
   "ociBaseImage": {
-    "reference": "node:26.13.1-bookworm-slim@sha256:5df79989ed685e09f0a98019db4cebfb22fb9df1a53c0161664a011f7ff6b0f1",
-    "indexSha256": "5df79989ed685e09f0a98019db4cebfb22fb9df1a53c0161664a011f7ff6b0f1"
+    "reference": "node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c",
+    "indexSha256": "c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c"
   },
   "mcpPublisher": {
-    "version": "1.8.4",
-    "linuxAmd64ArchiveUrl": "https://github.com/modelcontextprotocol/registry/releases/download/v1.8.4/mcp-publisher_linux_amd64.tar.gz",
-    "archiveSha256": "5dc2fd415369c73551259f31cd33e2aacc9e0d1021e7f08fef1492d93b781628"
+    "version": "1.8.21",
+    "linuxAmd64ArchiveUrl": "https://github.com/modelcontextprotocol/registry/releases/download/v1.8.21/mcp-publisher_linux_amd64.tar.gz",
+    "archiveSha256": "ca2e5b24e8fc2718be4bb58ab086b39b7d60c79840c24b2057bc3f36d6ab2a59"
   },
   "githubActions": [
     {

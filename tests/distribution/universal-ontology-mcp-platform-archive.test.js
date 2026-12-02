@@ -257,34 +257,18 @@ async function createTarArchiveFixture(
 
 async function readTarArchiveFixtureEntries(archivePath) {
   const entries = new Map();
-  const entryReadTasks = [];
 
   await tar.list({
     file: archivePath,
     strict: true,
-    noResume: true,
-    onReadEntry(entry) {
-      const chunks = [];
-      let byteLength = 0;
-      entryReadTasks.push(
-        (async () => {
-          for await (const chunk of entry) {
-            const chunkBytes = Buffer.isBuffer(chunk)
-              ? chunk
-              : Buffer.from(chunk);
-            chunks.push(chunkBytes);
-            byteLength += chunkBytes.byteLength;
-          }
-          entries.set(entry.path, {
-            bytes: Buffer.concat(chunks, byteLength),
-            mode: entry.mode % 0o1000,
-            modifiedTimeMilliseconds: entry.mtime.getTime(),
-          });
-        })(),
-      );
+    async onEntry(entry) {
+      entries.set(entry.path, {
+        bytes: Buffer.from(await entry.bytes()),
+        mode: entry.mode % 0o1000,
+        modifiedTimeMilliseconds: entry.mtime.getTime(),
+      });
     },
   });
-  await Promise.all(entryReadTasks);
   return entries;
 }
 
@@ -307,9 +291,9 @@ describe("Universal Ontology MCP platform release inputs", () => {
         compressedArchiveMaximumByteSize: 134_217_728,
       },
       mcpPublisher: {
-        version: "1.8.4",
+        version: "1.8.21",
         archiveSha256:
-          "5dc2fd415369c73551259f31cd33e2aacc9e0d1021e7f08fef1492d93b781628",
+          "ca2e5b24e8fc2718be4bb58ab086b39b7d60c79840c24b2057bc3f36d6ab2a59",
       },
     });
     expect(`npm@${releaseInputs.selectedNpmVersion}`).toBe(

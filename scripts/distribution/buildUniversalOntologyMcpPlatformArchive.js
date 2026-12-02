@@ -688,16 +688,14 @@ async function extractSelectedTarRuntimeArchiveFiles({
   const selectedEntryBytes = new Map();
   const exactEntryPaths = new Set();
   const caseFoldedEntryPaths = new Map();
-  const selectedEntryReadTasks = [];
 
   await tar.list({
     file: archivePath,
     strict: true,
-    noResume: true,
     // The checksum and compressed-byte ceiling are checked before this pass;
     // the ratio bound additionally limits pathological decompression work.
     maxDecompressionRatio: 100,
-    onReadEntry(entry) {
+    async onEntry(entry) {
       const entryPath = validateArchiveEntryPath(
         entry.path,
         exactEntryPaths,
@@ -706,31 +704,26 @@ async function extractSelectedTarRuntimeArchiveFiles({
       const maximumByteSize = selectedEntryLimits.get(entryPath);
 
       if (maximumByteSize === undefined) {
-        entry.resume();
         return;
       }
 
       if (entry.type !== "File" || entry.linkpath) {
-        entry.resume();
         throw new Error(
           `Selected runtime archive entry is not a regular file: ${entryPath}`,
         );
       }
       if (entry.size > maximumByteSize) {
-        entry.resume();
         throw new Error(
           `Selected runtime archive entry exceeds its byte ceiling: ${entryPath}`,
         );
       }
 
-      selectedEntryReadTasks.push(
-        readBoundedStreamBytes(entry, maximumByteSize).then((entryBytes) => {
-          selectedEntryBytes.set(entryPath, entryBytes);
-        }),
+      selectedEntryBytes.set(
+        entryPath,
+        await readBoundedStreamBytes(entry.body, maximumByteSize),
       );
     },
   });
-  await Promise.all(selectedEntryReadTasks);
 
   const runtimeExecutableBytes = selectedEntryBytes.get(
     target.upstreamRuntimeExecutablePath,
@@ -916,7 +909,7 @@ async function createDeterministicTarGzipArchive({
       strict: true,
       onWriteEntry(entry) {
         const relativeEntryPath = entry.path.split(sep).join("/");
-        entry.stat.mode = modeByRelativePath.get(relativeEntryPath);
+        entry.mode = modeByRelativePath.get(relativeEntryPath);
       },
     },
     assemblyFiles.map(({ relativePath }) => relativePath),
@@ -957,7 +950,7 @@ async function listConstructedTarArchiveEntries(archivePath) {
   await tar.list({
     file: archivePath,
     strict: true,
-    onReadEntry(entry) {
+    onEntry(entry) {
       const entryPath = validateArchiveEntryPath(
         entry.path,
         exactEntryPaths,

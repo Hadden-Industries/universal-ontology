@@ -1,7 +1,7 @@
 {
   "name": "universal-ontology",
   "version": "1.0.0",
-  "packageManager": "npm@12.2.2",
+  "packageManager": "npm@12.2.3",
   "devEngines": {
     "packageManager": {
       "name": "npm",
@@ -81,7 +81,7 @@
     "inspect:json": "node scripts/runRepositoryJsonQuality.js check --ndjson"
   },
   "devDependencies": {
-    "@axe-core/playwright": ">=4.14.0",
+    "@axe-core/playwright": ">=4.14.1",
     "@eslint/js": ">=10.0.1",
     "@hadden-industries/json-quality": ">=1.0.2",
     "@hadden-industries/markdown-quality": ">=3.0.4",
@@ -97,26 +97,26 @@
     "ajv-formats": ">=3.0.1",
     "braces": "file:vendor/braces",
     "deepmerge": "file:vendor/deepmerge",
-    "eslint": ">=10.15.0",
-    "eslint-config-prettier": ">=10.1.8",
-    "globals": ">=17.14.0",
-    "html-validate": ">=11.21.1",
+    "eslint": ">=10.16.0",
+    "eslint-config-prettier": ">=10.1.9",
+    "globals": ">=17.15.0",
+    "html-validate": ">=11.24.0",
     "jest": ">=30.5.2",
     "jsonld": ">=9.0.0",
-    "marked": ">=18.2.1",
-    "owlapi": "npm:@hadden-industries/owlapi@0.1.0-rc.3",
+    "marked": ">=18.4.0",
+    "owlapi": "npm:@hadden-industries/owlapi@0.1.0",
     "oxigraph": ">=0.5.13",
-    "playwright": ">=1.65.1",
+    "playwright": ">=1.65.2",
     "prettier": ">=3.10.1",
     "rdf-canonize": ">=5.0.0",
     "rdfxml-streaming-parser": ">=3.3.0",
-    "stylelint": ">=18.0.0",
+    "stylelint": ">=18.1.0",
     "stylelint-config-clean-order": ">=10.0.0",
-    "stylelint-config-standard": ">=41.0.0",
-    "stylelint-order": ">=8.1.3",
-    "tar": ">=7.5.23",
-    "terser": ">=5.51.2",
-    "vite": ">=8.3.8",
+    "stylelint-config-standard": ">=41.1.0",
+    "stylelint-order": ">=9.0.0",
+    "tar": ">=8.0.5",
+    "terser": ">=5.51.4",
+    "vite": ">=8.4.0",
     "vite-plugin-static-copy": ">=4.1.1",
     "yaml": ">=2.9.1",
     "yauzl": ">=3.4.0",
@@ -126,19 +126,34 @@
     "micromark-extension-math@3.1.0": {
       "katex": "0.19.1"
     },
-    "braces": "file:vendor/braces",
+    "braces": "$braces",
     "deepmerge": "$deepmerge",
-    "glob": ">=14.0.6",
-    "minimatch": ">=11.0.9",
+    "glob": ">=15.0.0",
+    "minimatch": ">=11.0.10",
     "@istanbuljs/load-nyc-config@1.1.0": {
       "js-yaml": "5.5.0"
+    },
+    "universal-ontology-mcp-server": {
+      "@jest/globals": "$@jest/globals",
+      "@modelcontextprotocol/client": "$@modelcontextprotocol/client",
+      "jest": "$jest",
+      "zod": "$zod"
+    },
+    "universal-ontology-projection-policy": {
+      "jest": "$jest"
+    },
+    "universal-ontology-query": {
+      "@jest/globals": "$@jest/globals",
+      "jest": "$jest",
+      "oxigraph": "$oxigraph",
+      "zod": "$zod"
     }
   },
   "license": "MIT",
   "private": true,
   "dependencies": {
-    "universal-ontology-projection-policy": ">=1.0.0",
-    "universal-ontology-query": ">=1.0.0",
+    "universal-ontology-projection-policy": "*",
+    "universal-ontology-query": "*",
     "zod": ">=4.6.7"
   }
 }

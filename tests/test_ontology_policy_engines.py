@@ -9,6 +9,8 @@ import sys
 import unittest
 from pathlib import Path
 
+import yaml
+
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPOSITORY_ROOT / "scripts"))
 sys.path.insert(0, str(REPOSITORY_ROOT))
@@ -139,8 +141,18 @@ class CreatedTimestampCrossEngineTest(unittest.TestCase):
 
     def test_runtime_identity_is_the_qualified_jena_and_jdk(self):
         identity = self.runtime.identity()
-        self.assertEqual(identity["jena"], "6.2.0")
-        self.assertIn("25.", identity["java"])
+        workflow = REPOSITORY_ROOT / ".github/workflows/ontology-validation.yml"
+        jena_version = yaml.safe_load(workflow.read_text(encoding="utf-8"))["env"][
+            "JENA_VERSION"
+        ]
+        java_version = (
+            (REPOSITORY_ROOT / ".java-version")
+            .read_text(encoding="utf-8")
+            .strip()
+            .partition("+")[0]
+        )
+        self.assertEqual(identity["jena"], jena_version)
+        self.assertIn(f'"{java_version}"', identity["java"])
 
 
 if __name__ == "__main__":

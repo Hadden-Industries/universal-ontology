@@ -50,7 +50,7 @@ test("the independent RDF oracle compares exact values and complete annotation s
   expect(attachmentDifference.equality.attachment).toBe(false);
 });
 
-test("the oracle exposes native coalescing of distinct equal-base RDF reifications", async () => {
+test("the oracle confirms preservation of distinct equal-base RDF reifications", async () => {
   const equalBase = source.replaceAll("urn:E", "urn:D");
   const { recovery } = await exportOntologyUmlXmi({
     ontology: await loadMetadataWitness(equalBase),
@@ -59,9 +59,12 @@ test("the oracle exposes native coalescing of distinct equal-base RDF reificatio
   const difference = await compareOntologyMetadata({
     rdfXml: equalBase,
     recovery,
-    sourceName: "equal-base-native-limit",
+    sourceName: "equal-base-reifications",
     fallbackBaseIri: "urn:oracle",
   });
-  expect(difference.missing.length).toBeGreaterThan(0);
-  expect(difference.equality.attachment).toBe(false);
+  expect(difference.expectedRecords).toBe(6);
+  expect(difference.recoveredRecords).toBe(6);
+  expect(difference.missing).toEqual([]);
+  expect(difference.extra).toEqual([]);
+  expect(difference.equality.attachment).toBe(true);
 });

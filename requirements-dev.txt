@@ -5,10 +5,10 @@
 
 # Native YAML parser for the optional agent-skill installer (scripts/set_up_agent_skills.py)
 # to read and write skill metadata (agents/openai.yaml).
-PyYAML>=6.0.3
+PyYAML>=6.0.4
 # Resolver for requirements.lock.txt (BSD-3-Clause); selected 2026-09-12
 # because native `pip lock` hashes only the running platform's wheels.
 pip-tools>=7.7.0
 
 # Python linting and formatting; Markdown uses the separate Node/native graph.
-ruff>=0.17.5
+ruff>=0.17.6

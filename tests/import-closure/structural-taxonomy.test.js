@@ -1,6 +1,6 @@
 import { expect, test } from "@jest/globals";
 import { OWLManager } from "owlapi/apibinding";
-import { AXIOM_KINDS, IRI, OWLObjectKind } from "owlapi/model";
+import { AXIOM_KINDS, IRI, OWL_OBJECT_KINDS } from "owlapi/model";
 import { OWLDocumentFormats } from "owlapi/formats";
 import { StringDocumentSource, StringDocumentTarget } from "owlapi/io";
 import { verifyStandaloneOntology } from "../../scripts/ontology/verifyStandaloneOntology.js";
@@ -105,7 +105,7 @@ test.each([
   ).rejects.toThrow("differs structurally");
 });
 
-test("fixtures reach every advertised structural kind and axiom kind", async () => {
+test("fixtures reach every ordinary OWL structural kind and axiom kind", async () => {
   const seen = new Set();
   const axiomKinds = new Set();
   function visit(value) {
@@ -137,7 +137,7 @@ test("fixtures reach every advertised structural kind and axiom kind", async () 
       .getOWLImportsDeclaration(IRI.create("urn:dependency")),
   );
   expect([...axiomKinds].sort()).toEqual([...AXIOM_KINDS].sort());
-  expect([...seen].sort()).toEqual(Object.values(OWLObjectKind).sort());
+  expect([...seen].sort()).toEqual([...OWL_OBJECT_KINDS].sort());
 });
 
 test.each([OWLDocumentFormats.FUNCTIONAL, OWLDocumentFormats.RDF_XML])(

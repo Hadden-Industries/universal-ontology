@@ -1,8 +1,7 @@
 import * as nodeFileSystem from "node:fs/promises";
 import { posix as posixPath } from "node:path";
-import { repositoryNpmTarget } from "../../scripts/repositoryNpmTarget.js";
 
-const SELECTED_NPM_COMMAND = `npx --yes npm@${repositoryNpmTarget()}`;
+const SELECTED_NPM_COMMAND = "npx --yes $selectedNpm";
 
 const LOCAL_INSTALLATION_GUIDE_URL = new URL(
   "../../docs/mcp/local-installation.md",
@@ -124,6 +123,9 @@ describe("Universal Ontology MCP operator documentation", () => {
   test("documents every permitted unpublished installation form and its integrity boundary", () => {
     expect(localInstallationGuide).toMatch(/source checkout/iu);
     expect(localInstallationGuide).toContain(
+      `$selectedNpm = node -p "require('./package.json').packageManager"`,
+    );
+    expect(localInstallationGuide).toContain(
       `${SELECTED_NPM_COMMAND} run build:mcp-package`,
     );
     expect(localInstallationGuide).toMatch(/locally packed npm tarball/iu);
@@ -152,6 +154,7 @@ describe("Universal Ontology MCP operator documentation", () => {
       `${SELECTED_NPM_COMMAND} ci --ignore-scripts`,
     );
     expect(localInstallationGuide).not.toMatch(/^npm (?:ci|install|run)\b/mu);
+    expect(localInstallationGuide).not.toMatch(/^npx --yes npm@\d/mu);
   });
 
   test("provides current stdio configurations for supported MCP hosts", () => {

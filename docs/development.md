@@ -28,7 +28,7 @@ npm run configure:git-hooks
 
 - checks Node.js against the installed npm's supported range, applies the manifest's native npm minimum, and checks Python;
 - runs `npm ci --include=dev --ignore-scripts --engine-strict` from `package-lock.json` so npm enforces the installed dependencies' Node requirements;
-- creates `.venv` if it does not exist (an unusable existing `.venv` stops setup so you can repair it), then installs `requirements.lock.txt` with `--require-hashes --only-binary=:all: --no-binary=pyyaml` and refuses a `.venv` whose installed distributions differ from that lock;
+- creates `.venv` if it does not exist (an unusable existing `.venv` stops setup so you can repair it), then installs `requirements.lock.txt` with `--require-hashes --only-binary=:all:` and refuses a `.venv` whose installed distributions differ from that lock;
 - runs `pip check`;
 - warns if the AWS CLI is missing (only deployment needs it).
 
@@ -37,13 +37,14 @@ It installs nothing globally and configures no agent, workflow, hook trust, MCP 
 Development requirements declare minimum versions without upper bounds.
 Routine setup and CI install the exact locked versions rather than resolving those ranges again.
 
-PyYAML 6.0.3 has no CPython 3.15 wheel, so setup and full-lock CI installs build only PyYAML from its hash-pinned source archive; all other locked requirements remain binary-only.
-Pip's isolated source build may acquire additional build-time dependencies.
-PyYAML works without its optional LibYAML extension; source-build compatibility must be verified on each CI platform.
+Setup and full-lock CI install hash-pinned wheels, including the PyYAML wheels for the selected CPython line.
 
 Node.js dependencies are locked via `package-lock.json`.
-Repository-owned package manifests declare registry and workspace dependencies and development dependencies using `>=` minimum version ranges, including the version inside npm aliases and the vendored Braces package's `fill-range` dependency.
-Registry minimums track the highest published stable release when updated; workspace minimums use the accepted local package version.
+Registry dependencies use `>=` minimum version ranges, including the version inside npm aliases and the vendored Braces package's `fill-range` dependency.
+The root manifest owns the minimum for each shared registry dependency.
+Root-managed workspaces declare shared names with `*`, and workspace-scoped npm overrides refer to the root declaration using `$name`.
+Local workspace dependencies use `*` and resolve to the linked package, whose own manifest declares its version.
+Registry minimums track published stable releases when updated.
 
 A dependency without a stable release uses its explicitly accepted prerelease.
 Local `file:` sources, including the vendored Braces and deepmerge repairs, preserve their source identities.
@@ -160,7 +161,7 @@ Reassess deliberate duplication when a shared requirement changes or a new consu
 
 ### JSON quality and safe fixing
 
-Root `package.json` declares `@hadden-industries/json-quality` as an ordinary `>=1.0.0` devDependency.
+Root `package.json` declares the minimum version of `@hadden-industries/json-quality`.
 The root npm lockfile selects the core and its matching optional platform package; npm owns resolution and package integrity.
 Consumers import the public API and ESLint plugin directly.
 See the supplier's [consumer guide](https://github.com/Hadden-Industries/json-quality/blob/main/docs/consumer-guide.md), [CLI](https://github.com/Hadden-Industries/json-quality/blob/main/docs/cli.md) and [API](https://github.com/Hadden-Industries/json-quality/blob/main/docs/api.md) for its quality rules and supported controls.
@@ -238,7 +239,7 @@ The release verifier binds the root dependency manifest and lockfile, UO adapter
 `npm run lint:python:fix` applies Ruff's safe fixes; `npm run format:python` formats Python.
 Ruff retains its configured Python scope and runtime.
 
-The root development graph declares Markdown Quality at `>=3.0.4`.
+The root development manifest declares the minimum version of Markdown Quality.
 `npm ci --include=dev --ignore-scripts` installs the locked graph, including the matching optional native package, ESLint, and ESLint Markdown.
 The root `micromark-extension-math@3.1.0` override selects patched KaTeX `0.19.1` for Markdown Quality.
 Mermaid and Mermaid CLI obtain their patched KaTeX through their published dependency ranges.
@@ -331,7 +332,7 @@ Changing the presentation policy requires an accepted change and a fresh build r
 
 The schema-2 build receipt binds each XMI to its exact verified OWL bytes and the same collapsed in-memory model.
 The exporter explicitly selects the `normative-v1` OwlAPI behavior profile.
-The sole OwlAPI selector now points to an immutable upstream Git commit; the lock records its transitive payload.
+The OwlAPI selector pins the exact npm release, and the lock records its transitive dependencies.
 
 Generated pages offer the full XMI through explicit receipt-backed associations.
 See the [UML/XMI metadata contract](uml/README.md) for carriers, inverse recovery, projection, bounds, rights notes and native qualification.

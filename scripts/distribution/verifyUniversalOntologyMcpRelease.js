@@ -414,57 +414,36 @@ function validateArchiveEntryPath(entryPath, exactPaths, caseFoldedPaths) {
   return normalizedPath;
 }
 
-function inspectBoundedArchiveEntryStream({
+async function inspectBoundedArchiveEntryStream({
   readableStream,
   maximumByteSize,
   collectBytes,
   inspectTextContent = true,
   semanticLocation,
 }) {
-  return new Promise((resolveEntry, rejectEntry) => {
-    const chunks = collectBytes ? [] : undefined;
-    let byteLength = 0;
-    let scanTail = "";
-    let inspectionError;
+  const chunks = collectBytes ? [] : undefined;
+  let byteLength = 0;
+  let scanTail = "";
 
-    readableStream.on("data", (chunk) => {
-      // Once an entry is invalid, keep draining it so a tar parser cannot
-      // deadlock, but preserve only the first actionable semantic failure.
-      if (inspectionError) {
-        return;
-      }
-      try {
-        const chunkBytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        byteLength += chunkBytes.byteLength;
-        if (byteLength > maximumByteSize) {
-          throw new Error(
-            `Archive entry exceeds its byte ceiling: ${semanticLocation}`,
-          );
-        }
-        if (inspectTextContent) {
-          const scanText = `${scanTail}${chunkBytes.toString("utf8")}`;
-          inspectTextForForbiddenReleaseContent(scanText, semanticLocation);
-          scanTail = scanText.slice(-STREAM_SCAN_TAIL_CHARACTER_COUNT);
-        }
-        chunks?.push(chunkBytes);
-      } catch (error) {
-        inspectionError = error;
-      }
-    });
-    readableStream.once("error", rejectEntry);
-    readableStream.once("end", () => {
-      if (inspectionError) {
-        rejectEntry(inspectionError);
-      } else {
-        resolveEntry(
-          Object.freeze({
-            byteLength,
-            bytes: collectBytes ? Buffer.concat(chunks, byteLength) : undefined,
-          }),
-        );
-      }
-    });
-    readableStream.resume();
+  for await (const chunk of readableStream) {
+    const chunkBytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    byteLength += chunkBytes.byteLength;
+    if (byteLength > maximumByteSize) {
+      throw new Error(
+        `Archive entry exceeds its byte ceiling: ${semanticLocation}`,
+      );
+    }
+    if (inspectTextContent) {
+      const scanText = `${scanTail}${chunkBytes.toString("utf8")}`;
+      inspectTextForForbiddenReleaseContent(scanText, semanticLocation);
+      scanTail = scanText.slice(-STREAM_SCAN_TAIL_CHARACTER_COUNT);
+    }
+    chunks?.push(chunkBytes);
+  }
+
+  return Object.freeze({
+    byteLength,
+    bytes: collectBytes ? Buffer.concat(chunks, byteLength) : undefined,
   });
 }
 
@@ -493,58 +472,40 @@ async function readTarArchiveEntries(archivePath, specificationMap) {
   const exactPaths = new Set();
   const caseFoldedPaths = new Set();
   const entries = new Map();
-  const readPromises = [];
-  let archiveStructureError;
 
   await tar.list({
     file: archivePath,
     strict: true,
-    // The verifier consumes each entry itself so it can enforce byte ceilings
-    // and inspect content before tar advances to the next header.
-    noResume: true,
-    onReadEntry(entry) {
-      let entryPath;
-      try {
-        entryPath = validateArchiveEntryPath(
-          entry.path,
-          exactPaths,
-          caseFoldedPaths,
+    async onEntry(entry) {
+      const entryPath = validateArchiveEntryPath(
+        entry.path,
+        exactPaths,
+        caseFoldedPaths,
+      );
+      if (entry.type !== "File" || entry.linkpath) {
+        throw new Error(
+          `Release archive entry is not a regular file: ${entryPath}`,
         );
-        if (entry.type !== "File" || entry.linkpath) {
-          throw new Error(
-            `Release archive entry is not a regular file: ${entryPath}`,
-          );
-        }
-        const specification = specificationMap.get(entryPath);
-        if (!specification) {
-          throw new Error(`Unexpected release archive entry: ${entryPath}`);
-        }
-        if (entry.size > specification.maximumByteSize) {
-          throw new Error(
-            `Archive entry exceeds its byte ceiling: ${entryPath}`,
-          );
-        }
-        const readPromise = inspectBoundedArchiveEntryStream({
-          readableStream: entry,
+      }
+      const specification = specificationMap.get(entryPath);
+      if (!specification) {
+        throw new Error(`Unexpected release archive entry: ${entryPath}`);
+      }
+      if (entry.size > specification.maximumByteSize) {
+        throw new Error(`Archive entry exceeds its byte ceiling: ${entryPath}`);
+      }
+      entries.set(
+        entryPath,
+        await inspectBoundedArchiveEntryStream({
+          readableStream: entry.body,
           maximumByteSize: specification.maximumByteSize,
           collectBytes: specification.collectBytes,
           inspectTextContent: specification.inspectTextContent,
           semanticLocation: entryPath,
-        }).then((entryRecord) => entries.set(entryPath, entryRecord));
-        // Attach a handler immediately so an early stream failure cannot become
-        // an unhandled rejection while tar finishes advancing its parser.
-        void readPromise.catch(() => {});
-        readPromises.push(readPromise);
-      } catch (error) {
-        archiveStructureError ??= error;
-        entry.resume();
-      }
+        }),
+      );
     },
   });
-  await Promise.all(readPromises);
-  if (archiveStructureError) {
-    throw archiveStructureError;
-  }
   requireExactArchiveManifest(entries.keys(), specificationMap);
   return entries;
 }

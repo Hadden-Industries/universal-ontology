@@ -285,7 +285,7 @@ test.each([
 test.each([
   [".github/workflows/development-checks.yml", 1],
   [".github/workflows/ontology-validation.yml", 3],
-])("%s permits source builds only for PyYAML", (file, fullInstallCount) => {
+])("%s installs only hash-pinned wheels", (file, fullInstallCount) => {
   const workflow = parse(
     readFileSync(new URL(`../../${file}`, import.meta.url), "utf8"),
   );
@@ -300,9 +300,7 @@ test.each([
   for (const line of installs) {
     expect(line).toContain("--require-hashes");
     expect(line).toContain("--only-binary=:all:");
-    expect(line.match(/--no-binary=\S+/gu) ?? []).toEqual(
-      fullInstalls.includes(line) ? ["--no-binary=pyyaml"] : [],
-    );
+    expect(line).not.toContain("--no-binary");
   }
 });
 

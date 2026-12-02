@@ -386,7 +386,7 @@ async function readEmbeddedOwlApiComponents(bundledPackages, notices) {
   // The installed manifest fixes component identities and all licence paths.
   if (
     calculateSha256(manifest) !==
-    "42472613ce81ff6ce28e0592dea44c3418e153df378537d43cac190efb7e6301"
+    "4700970722ac7dfb1f39de93680b067a607554463b0120382818e527717b9ede"
   )
     throw new Error("OwlAPI provider inventory changed.");
   const { output, bundledPackages: embedded } = JSON.parse(manifest);
@@ -509,7 +509,7 @@ function assertQualifiedWorker(workerText) {
     .sort();
   if (
     calculateSha256(expressions.join("\n")) !==
-    "3233b7808252d952bd0dcf80603865db20bc20700ddd538bf5f4d03812b269ea"
+    "0b1a0ff2785df35c7fcfe21dd03e48fe8b3656e72cc31c0ccaec2bf8e7f57e9f"
   )
     throw new Error(
       "Parser worker URL expressions differ from the qualified inventory.",
@@ -521,7 +521,7 @@ function assertQualifiedWorker(workerText) {
     start < 0 ||
     end < 0 ||
     calculateSha256(workerText.slice(start, end + fallback.length)) !==
-      "24778bdd117f9612781e06eafd0bc8f4339b6e6a79e854860360bdab03fca382"
+      "e303f089ea307f97f27b6c31f5bd5faa9eacdfed4e28c248523ad4c7ed1fbd31"
   )
     throw new Error(
       "Parser worker setimmediate fallback differs from the qualified native guard.",

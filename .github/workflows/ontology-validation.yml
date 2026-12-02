@@ -10,8 +10,8 @@ on:
         value: ${{ jobs.complete.outputs.verified-revision }}
 permissions: {}
 env:
-  JENA_VERSION: 6.2.0
-  JENA_SHA512: fb97634215b4667124bdbe4f42efc25d4dc4e9046b70bfa702d7a71e1a8aed049ec79a38eb469cf0e13b18724cc024adec3cc35113a24e8fa62aa66091d7431e
+  JENA_VERSION: 6.3.0
+  JENA_SHA512: 05b2bef8bbb89db277ab3132973314fdfe473e1c454637b6e712f7412f4f1e4a6e2a261769affb030d521326d4e8459b416df680beb229f0358fc1d9b78a2cbc
   JENA_SIGNER_FINGERPRINT: D99038A1731B8B31B71549EF04C95136D236A58F
   PR_CHECK_PLAN: ${{ inputs.plan }}
   PR_CHECK_MODE: ${{ fromJSON(inputs.plan).mode }}
@@ -65,7 +65,7 @@ jobs:
           .venv/bin/python -B scripts/validate_ontologies.py "${args[@]}" --plan >> "$GITHUB_OUTPUT"
       - name: Install the hash-locked Python environment
         if: steps.scope.outputs.validation_required == 'true'
-        run: .venv/bin/python -m pip install --require-hashes "--only-binary=:all:" --no-binary=pyyaml -r requirements.lock.txt
+        run: .venv/bin/python -m pip install --require-hashes "--only-binary=:all:" -r requirements.lock.txt
       - name: Test ontology validation runner
         if: steps.scope.outputs.validator_changed == 'true' && !fromJSON(inputs.plan).scopes.python_tests && !fromJSON(inputs.plan).scopes.development
         run: .venv/bin/python -B -m unittest discover -s tests -p test_validate_ontologies.py -v
@@ -116,7 +116,7 @@ jobs:
       - name: Install the hash-locked Python environment
         run: |
           python -m venv .venv
-          .venv/bin/python -m pip install --require-hashes "--only-binary=:all:" --no-binary=pyyaml -r requirements.lock.txt
+          .venv/bin/python -m pip install --require-hashes "--only-binary=:all:" -r requirements.lock.txt
           .venv/bin/python -m pip check
       - name: Select package manager
         if: needs.validate-ontologies.outputs.ontology_policy_qa == 'true'
@@ -198,7 +198,7 @@ jobs:
           set -euo pipefail
           python -m venv .venv
           if [ -x .venv/bin/python ]; then py=.venv/bin/python; else py=.venv/Scripts/python.exe; fi
-          "$py" -m pip install --require-hashes "--only-binary=:all:" --no-binary=pyyaml -r requirements.lock.txt
+          "$py" -m pip install --require-hashes "--only-binary=:all:" -r requirements.lock.txt
           "$py" -m pip check
           echo "PY=$py" >> "$GITHUB_ENV"
       - name: Record runtime identities

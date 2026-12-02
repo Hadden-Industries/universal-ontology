@@ -244,7 +244,6 @@ test.each([
           "install",
           "--require-hashes",
           "--only-binary=:all:",
-          "--no-binary=pyyaml",
           "-r",
           join(repositoryRoot, "requirements.lock.txt"),
         ],
@@ -492,7 +491,7 @@ test("installs dependencies without configuring a workflow, skills, MCP servers,
   const pythonExecutable = getPythonVirtualEnvironmentExecutablePath();
   expect(commands.filter((command) => /\bpip\b/u.test(command))).toEqual([
     `${pythonExecutable} -m pip --version`,
-    `${pythonExecutable} -m pip install --require-hashes --only-binary=:all: --no-binary=pyyaml -r ${join(repositoryRoot, "requirements.lock.txt")}`,
+    `${pythonExecutable} -m pip install --require-hashes --only-binary=:all: -r ${join(repositoryRoot, "requirements.lock.txt")}`,
     `${pythonExecutable} -m pip list --format=json`,
     `${pythonExecutable} -m pip check`,
   ]);
