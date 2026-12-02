@@ -152,14 +152,14 @@ class CreatedTimestampCrossEngineTest(unittest.TestCase):
         settings = subprocess.run(
             [str(self.runtime.java), "-XshowSettings:properties", "-version"],
             capture_output=True,
-            text=True,
             check=True,
         )
+        # The property dump can contain paths and names in a local code page.
         runtime_version = next(
             (
-                line.partition("=")[2].strip()
+                line.partition(b"=")[2].strip().decode("ascii")
                 for line in settings.stderr.splitlines()
-                if line.strip().startswith("java.runtime.version =")
+                if line.lstrip().startswith(b"java.runtime.version =")
             ),
             "",
         )

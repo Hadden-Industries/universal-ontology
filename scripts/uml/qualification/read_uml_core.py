@@ -13,6 +13,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dependencies", type=Path, required=True)
     parser.add_argument("--xmi", type=Path, required=True)
+    parser.add_argument("--expected-lxml-version", required=True)
     args = parser.parse_args()
     root = args.dependencies.resolve()
     manifest = json.loads(
@@ -23,8 +24,15 @@ def main():
     )
     sys.path[:0] = [str(root / "wheels" / item["path"]) for item in manifest["python"]]
     # Only qualification-process imports change; the repository .venv stays intact.
-    import pyecore.ecore as ecore
     from lxml import etree
+
+    if etree.__version__ != args.expected_lxml_version:
+        raise RuntimeError(
+            f"lxml.etree imported version {etree.__version__}, "
+            f"expected {args.expected_lxml_version} from the lock."
+        )
+
+    import pyecore.ecore as ecore
     from pyecore.resources import URI, ResourceSet
 
     model_root = root / "metamodels"

@@ -342,6 +342,8 @@ export async function qualifyOntologyUmlXmi(
         fileURLToPath(new URL("./read_uml_core.py", import.meta.url)),
         "--dependencies",
         dependencyDirectory,
+        "--expected-lxml-version",
+        pythonReaderDependency.version,
         "--xmi",
         result.xmi,
       ]);

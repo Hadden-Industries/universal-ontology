@@ -6,9 +6,14 @@ import {
   mkdirSync,
   rmSync,
   realpathSync,
+  rmdirSync,
+  symlinkSync,
+  unlinkSync,
 } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 import { syncRunnerProjections } from "../scripts/repositoryRunner.js";
 import { ubuntu } from "../scripts/repositoryRunnerPolicy.js";
@@ -207,51 +212,99 @@ test.each([
   },
 );
 
-test("release npm and build tool projections report drift and preserve other fields", () => {
-  expect(() => syncNpmProjections()).not.toThrow();
-  withNpmSelector("npm@99.2.3", (root) => {
-    const directory = join(root, "scripts/distribution");
-    mkdirSync(directory, { recursive: true });
-    const file = join(directory, "universalOntologyMcpReleaseInputs.json");
-    const original = [
-      "{",
-      '  "selectedNpmVersion": "1.2.3",',
-      '  "buildToolVersions": {',
-      '    "esbuild": "1.0.0",',
-      '    "tar": "2.0.0"',
-      "  },",
-      '  "sentinel": "unchanged"',
-      "}",
-      "",
-    ].join("\r\n");
-    writeFileSync(file, original);
-    writeFileSync(
-      join(root, "package-lock.json"),
-      JSON.stringify({
-        packages: {
-          "node_modules/esbuild": { version: "3.0.0" },
-          "packages/universal-ontology-mcp-server/node_modules/esbuild": {
-            version: "4.0.0",
-          },
-          "node_modules/tar": { version: "5.0.0" },
-        },
-      }),
+test("the npm selector prints the manifest pin through a linked checkout", () => {
+  const checkout = fileURLToPath(new URL("../", import.meta.url));
+  const directory = mkdtempSync(join(realpathSync(tmpdir()), "uo-npm-link-"));
+  const linkedCheckout = join(directory, "checkout");
+  try {
+    symlinkSync(
+      checkout,
+      linkedCheckout,
+      process.platform === "win32" ? "junction" : "dir",
     );
-    expect(repositoryNpmTarget(root)).toBe("99.2.3");
-    expect(() => syncNpmProjections({ root })).toThrow(
-      "Stale release npm or build tool projection",
-    );
-    expect(readFileSync(file, "utf8")).toBe(original);
-    syncNpmProjections({ root, write: true });
-    expect(readFileSync(file, "utf8")).toBe(
-      original
-        .replace('"1.2.3"', '"99.2.3"')
-        .replace('"esbuild": "1.0.0"', '"esbuild": "4.0.0"')
-        .replace('"tar": "2.0.0"', '"tar": "5.0.0"'),
-    );
-    expect(() => syncNpmProjections({ root })).not.toThrow();
-  });
+    try {
+      const { packageManager } = JSON.parse(
+        readFileSync(join(checkout, "package.json"), "utf8"),
+      );
+      expect(
+        execFileSync(
+          process.execPath,
+          [join(linkedCheckout, "scripts/repositoryNpmTarget.js"), "--print"],
+          { encoding: "utf8" },
+        ),
+      ).toBe(`${packageManager}\n`);
+    } finally {
+      unlinkSync(linkedCheckout);
+    }
+  } finally {
+    rmdirSync(directory);
+  }
 });
+
+test("release npm and build tool projections agree with the repository lock", () => {
+  expect(() => syncNpmProjections()).not.toThrow();
+});
+
+test.each(["outdated versions", "missing tar"])(
+  "release npm and build tool projections repair %s and preserve other fields",
+  (drift) =>
+    withNpmSelector("npm@99.2.3", (root) => {
+      const directory = join(root, "scripts/distribution");
+      mkdirSync(directory, { recursive: true });
+      const file = join(directory, "universalOntologyMcpReleaseInputs.json");
+      const expected = [
+        "{",
+        '  "selectedNpmVersion": "99.2.3",',
+        '  "buildToolVersions": {',
+        '    "esbuild": "4.0.0",',
+        '    "tar": "5.0.0",',
+        '    "yazl": "6.0.0",',
+        '    "yauzl": "7.0.0",',
+        '    "ajv": "8.0.0",',
+        '    "ajv-formats": "9.0.0",',
+        '    "yaml": "10.0.0"',
+        drift === "outdated versions" ? "  },   " : "  },",
+        '  "ociBaseImage": {',
+        `    "reference": "node:26-bookworm-slim@sha256:${"a".repeat(64)}",`,
+        `    "indexSha256": "${"a".repeat(64)}"`,
+        "  }",
+        "}",
+        "",
+      ].join("\r\n");
+      const original =
+        drift === "missing tar"
+          ? expected.replace('    "tar": "5.0.0",\r\n', "")
+          : expected
+              .replace('"99.2.3"', '"1.2.3"')
+              .replace('"4.0.0"', '"1.0.0"');
+      writeFileSync(file, original);
+      writeFileSync(
+        join(root, "package-lock.json"),
+        JSON.stringify({
+          packages: {
+            "node_modules/esbuild": { version: "3.0.0" },
+            "packages/universal-ontology-mcp-server/node_modules/esbuild": {
+              version: "4.0.0",
+            },
+            "node_modules/tar": { version: "5.0.0" },
+            "node_modules/yazl": { version: "6.0.0" },
+            "node_modules/yauzl": { version: "7.0.0" },
+            "node_modules/ajv": { version: "8.0.0" },
+            "node_modules/ajv-formats": { version: "9.0.0" },
+            "node_modules/yaml": { version: "10.0.0" },
+          },
+        }),
+      );
+      expect(repositoryNpmTarget(root)).toBe("99.2.3");
+      expect(() => syncNpmProjections({ root })).toThrow(
+        "Stale release npm or build tool projection",
+      );
+      expect(readFileSync(file, "utf8")).toBe(original);
+      syncNpmProjections({ root, write: true });
+      expect(readFileSync(file, "utf8")).toBe(expected);
+      expect(() => syncNpmProjections({ root })).not.toThrow();
+    }),
+);
 
 const NODE_PROJECTION_RELEASE = {
   npmVersion: "88.0.0",

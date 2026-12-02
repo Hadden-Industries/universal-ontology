@@ -1,7 +1,9 @@
 /** Project the repository npm selector and locked release tool versions. */
 import { readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import { RELEASE_BUILD_TOOL_NAMES } from "./distribution/universalOntologyMcpReleaseLayout.js";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const STABLE_VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u;
@@ -33,24 +35,29 @@ export function syncNpmProjections({
     "scripts/distribution/universalOntologyMcpReleaseInputs.json",
   );
   const source = readFileSync(target, "utf8");
-  const { buildToolVersions } = JSON.parse(source);
+  const inputs = JSON.parse(source);
   const { packages } = JSON.parse(
     readFileSync(join(root, "package-lock.json"), "utf8"),
   );
-  const lockedToolVersions = Object.keys(buildToolVersions).map((name) => {
-    const rootTool = packages[`node_modules/${name}`];
-    const tool =
-      name === "esbuild"
-        ? (packages[
-            "packages/universal-ontology-mcp-server/node_modules/esbuild"
-          ] ?? rootTool)
-        : rootTool;
-    if (typeof tool?.version !== "string" || !STABLE_VERSION.test(tool.version))
-      throw new Error(
-        `Missing exact release tool version for ${name} in npm lock.`,
-      );
-    return `    ${JSON.stringify(name)}: "${tool.version}"`;
-  });
+  const lockedToolVersions = Object.fromEntries(
+    RELEASE_BUILD_TOOL_NAMES.map((name) => {
+      const rootTool = packages[`node_modules/${name}`];
+      const tool =
+        name === "esbuild"
+          ? (packages[
+              "packages/universal-ontology-mcp-server/node_modules/esbuild"
+            ] ?? rootTool)
+          : rootTool;
+      if (
+        typeof tool?.version !== "string" ||
+        !STABLE_VERSION.test(tool.version)
+      )
+        throw new Error(
+          `Missing exact release tool version for ${name} in npm lock.`,
+        );
+      return [name, tool.version];
+    }),
+  );
   let count = 0;
   const selectedNpm = source.replace(
     /^( {2}"selectedNpmVersion": ")[^"]+(",\r?)$/gmu,
@@ -61,14 +68,30 @@ export function syncNpmProjections({
   );
   if (count !== 1)
     throw new Error("Expected exactly one release npm projection.");
-  const buildTools =
-    /^( {2}"buildToolVersions": \{\r?\n)[\s\S]*?(^ {2}\},?\r?$)/mu;
-  if (!buildTools.test(selectedNpm))
-    throw new Error("Expected a release build tool projection.");
-  const updated = selectedNpm.replace(buildTools, (_match, prefix, suffix) => {
-    const endOfLine = prefix.endsWith("\r\n") ? "\r\n" : "\n";
-    return `${prefix}${lockedToolVersions.join(`,${endOfLine}`)}${endOfLine}${suffix}`;
-  });
+  let buildToolCount = 0;
+  const updated = selectedNpm.replace(
+    /^( {2}"buildToolVersions": \{[ \t]*\r?\n)(?: {4}"[^\r\n]*\r?\n)*(^ {2}\},?[ \t]*\r?$)/gmu,
+    (_match, prefix, suffix) => {
+      buildToolCount++;
+      const endOfLine = prefix.endsWith("\r\n") ? "\r\n" : "\n";
+      const lines = Object.entries(lockedToolVersions).map(
+        ([name, toolVersion]) =>
+          `    ${JSON.stringify(name)}: "${toolVersion}"`,
+      );
+      return `${prefix}${lines.join(`,${endOfLine}`)}${endOfLine}${suffix}`;
+    },
+  );
+  if (buildToolCount !== 1)
+    throw new Error("Expected exactly one release build tool projection.");
+  // Refuse to write if the text edit changed anything beyond the owned fields.
+  if (
+    !isDeepStrictEqual(JSON.parse(updated), {
+      ...inputs,
+      selectedNpmVersion: version,
+      buildToolVersions: lockedToolVersions,
+    })
+  )
+    throw new Error("Release npm projection would change unrelated fields.");
   if (source !== updated) {
     if (!write)
       throw new Error(
@@ -78,10 +101,7 @@ export function syncNpmProjections({
   }
 }
 
-if (
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(resolve(process.argv[1])).href
-) {
+if (import.meta.main) {
   const arguments_ = process.argv.slice(2);
   if (arguments_.length === 1 && arguments_[0] === "--print") {
     console.log(`npm@${repositoryNpmTarget()}`);

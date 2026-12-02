@@ -18,6 +18,7 @@ import {
   DEFAULT_RELEASE_DIRECTORY_PATH,
   DEFAULT_RELEASE_WORK_PARENT_DIRECTORY_PATH,
   DEFAULT_SOURCE_DATE_EPOCH_SECONDS,
+  RELEASE_BUILD_TOOL_NAMES,
 } from "./universalOntologyMcpReleaseLayout.js";
 
 const REPOSITORY_ROOT_PATH = fileURLToPath(new URL("../../", import.meta.url));
@@ -221,22 +222,12 @@ export const UNIVERSAL_ONTOLOGY_MCP_RELEASE_INPUT_SCHEMA = Object.freeze({
     buildToolVersions: {
       type: "object",
       additionalProperties: false,
-      required: [
-        "esbuild",
-        "tar",
-        "yazl",
-        "yauzl",
-        "ajv",
-        "ajv-formats",
-        "yaml",
-      ],
+      required: RELEASE_BUILD_TOOL_NAMES,
       properties: Object.fromEntries(
-        ["esbuild", "tar", "yazl", "yauzl", "ajv", "ajv-formats", "yaml"].map(
-          (packageName) => [
-            packageName,
-            { type: "string", pattern: SEMANTIC_VERSION_PATTERN },
-          ],
-        ),
+        RELEASE_BUILD_TOOL_NAMES.map((packageName) => [
+          packageName,
+          { type: "string", pattern: SEMANTIC_VERSION_PATTERN },
+        ]),
       ),
     },
     ociBaseImage: {

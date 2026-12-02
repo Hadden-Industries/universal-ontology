@@ -184,7 +184,8 @@ Acquisition uses explicit HTTPS origins, time/byte limits and no redirects; it i
 Java reads only the input and registered local classpath bundles; PyEcore reads only its two registered metamodel files.
 XML consumers reject DTD/entity/network resolution.
 Python uses the existing repository .venv with process-local wheel imports.
-Qualification checks the installed lxml version against the repository lock before running a reader.
+Qualification checks the installed lxml version against the repository lock before preparing dependencies.
+Each independent core reader also checks its imported lxml version against that pin before loading metamodels or reading XMI.
 
 Limits are 256 MiB XML, 64 MiB canonical structure, 500,000 preservation records, 128 nested levels, 3,000,000 XML elements, 2 MiB per attribute and 120 seconds canonicalization.
 

@@ -127,8 +127,9 @@ describe("Universal Ontology MCP operator documentation", () => {
     )) {
       const npmCommand = block.indexOf(SELECTED_NPM_COMMAND);
       if (npmCommand === -1) continue;
-      expect(block.slice(0, npmCommand)).toMatch(
-        /\$selectedNpm = node scripts\/repositoryNpmTarget\.js --print\r?\nif \(\$LASTEXITCODE -ne 0\) \{ throw /u,
+      expect(block.slice(0, npmCommand).replaceAll("\r\n", "\n")).toContain(
+        String.raw`$selectedNpm = node scripts/repositoryNpmTarget.js --print
+if ($LASTEXITCODE -ne 0 -or $selectedNpm -isnot [string] -or $selectedNpm -cnotmatch '\Anpm@[0-9]+\.[0-9]+\.[0-9]+\z') {`,
       );
     }
     expect(localInstallationGuide).toContain(
