@@ -4,6 +4,7 @@ import { appendFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { ubuntu } from "./repositoryRunnerPolicy.js";
 import {
   assertCheckPlan,
   CORE_CHECK_CONSUMER_IDS,
@@ -79,6 +80,11 @@ export function consumerJobs(plan, consumer) {
   return jobs[consumer];
 }
 
+/** A caller may assign Ubuntu JSON validation to a website job required by the plan. */
+export function websiteChecksUbuntuJson(plan, callerAssignsUbuntuJson) {
+  return callerAssignsUbuntuJson && plan.requiredJobs.includes("website");
+}
+
 /** CLI modes: check input identity, expose scopes, complete a consumer, or gate all consumers. */
 export function runCheckEvaluation(
   env = process.env,
@@ -93,12 +99,19 @@ export function runCheckEvaluation(
   }
   if (args[0] === "--scopes") {
     if (!env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required.");
-    appendFileSync(
-      env.GITHUB_OUTPUT,
-      Object.entries(plan.scopes)
-        .map(([key, value]) => `${key}=${value}\n`)
-        .join(""),
+    const outputs = Object.entries(plan.scopes).map(
+      ([key, value]) => `${key}=${value}\n`,
     );
+    if (env.PR_CHECK_WEBSITE_JSON !== undefined) {
+      const exclusions = websiteChecksUbuntuJson(
+        plan,
+        env.PR_CHECK_WEBSITE_JSON === "true",
+      )
+        ? [{ os: ubuntu.runner }]
+        : [];
+      outputs.push(`json_quality_exclude=${JSON.stringify(exclusions)}\n`);
+    }
+    appendFileSync(env.GITHUB_OUTPUT, outputs.join(""));
     return;
   }
   const needs = JSON.parse(env.PR_CHECK_RESULTS ?? "");

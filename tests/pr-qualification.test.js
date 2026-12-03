@@ -315,6 +315,11 @@ test.each([
 
 test("ordinary source plans can retain Node proof while their website and development consumers remain selected", () => {
   const { context } = fixture();
+  expect(prQualificationJobConclusions(context.plan)).toMatchObject({
+    [`development / JSON quality (${ubuntu.runner})`]: "success",
+    "development / JSON quality (windows-2025)": "success",
+    website: "skipped",
+  });
   context.plan.scopes.ci_control = false;
   context.plan.scopes.product_tests = true;
   context.plan.scopes.website_build = true;
@@ -343,9 +348,12 @@ test("retains complete native Node coverage for a source plan with every non-pac
     "website",
     "distribution",
   ]);
-  // Observed native matrix names from the broad PR/main graph, independent of
-  // the selection helper: selected matrices expand; skipped ones remain literal.
-  expect(input.jobs.total_count).toBe(31);
+  // The website job supplies the Ubuntu JSON result in this plan.
+  expect(input.jobs.total_count).toBe(30);
+  const names = input.jobs.jobs.map((job) => job.name);
+  expect(names).toContain("website");
+  expect(names).toContain("development / JSON quality (windows-2025)");
+  expect(names).not.toContain(`development / JSON quality (${ubuntu.runner})`);
   expect(
     input.jobs.jobs
       .filter((job) => job.conclusion === "skipped")

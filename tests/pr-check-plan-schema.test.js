@@ -1,5 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, copyFileSync, writeFileSync, rmSync } from "node:fs";
+import {
+  mkdtempSync,
+  mkdirSync,
+  copyFileSync,
+  writeFileSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import validate from "../scripts/pullRequestCheckPlanValidator.js";
@@ -43,22 +49,29 @@ test("control path loads in a clean directory without node_modules", () => {
   const root = mkdtempSync(join(tmpdir(), "uo-control-plane-"));
   try {
     writeFileSync(join(root, "package.json"), '{"type":"module"}');
+    mkdirSync(join(root, "scripts"));
+    mkdirSync(join(root, ".github"));
+    copyFileSync(
+      new URL("../.github/runner-policy.json", import.meta.url),
+      join(root, ".github", "runner-policy.json"),
+    );
     for (const name of [
       "selectPullRequestChecks.js",
       "pullRequestNodeFamilies.js",
       "evaluatePullRequestChecks.js",
       "pullRequestCheckPlanValidator.js",
+      "repositoryRunnerPolicy.js",
     ])
       copyFileSync(
         new URL(`../scripts/${name}`, import.meta.url),
-        join(root, name),
+        join(root, "scripts", name),
       );
     execFileSync(
       process.execPath,
       [
         "--input-type=module",
         "-e",
-        'import {evaluatePullRequestChecks} from "./evaluatePullRequestChecks.js"; if(evaluatePullRequestChecks({},{}).ok) process.exit(1);',
+        'import {evaluatePullRequestChecks} from "./scripts/evaluatePullRequestChecks.js"; if(evaluatePullRequestChecks({},{}).ok) process.exit(1);',
       ],
       { cwd: root },
     );

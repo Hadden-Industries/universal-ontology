@@ -626,6 +626,7 @@ test("unrelated PRs do not unconditionally launch the development matrix", () =>
     python_setup_tests: "${{ steps.scope.outputs.python_setup_tests }}",
     agent_skills_lock: "${{ steps.scope.outputs.agent_skills_lock }}",
     style_tooling: "${{ steps.scope.outputs.style_tooling }}",
+    json_quality_exclude: "${{ steps.scope.outputs.json_quality_exclude }}",
   });
   expect(workflow.jobs.scope.steps.at(-1).run).toBe(SELECTOR_COMMAND);
   expect(workflow.jobs.checks.needs).toBe("scope");
@@ -634,12 +635,25 @@ test("unrelated PRs do not unconditionally launch the development matrix", () =>
   );
 });
 
-test("JSON quality always checks the full corpus on both platforms before consumer completion", () => {
+test("JSON quality keeps both platforms as the fallback and applies the planned Ubuntu exclusion", () => {
   const workflow = readWorkflow();
+  expect(workflow.on.workflow_call.inputs.website_checks_ubuntu_json).toEqual({
+    type: "boolean",
+    default: false,
+  });
+  expect(workflow.jobs.scope.steps.at(-1).env.PR_CHECK_WEBSITE_JSON).toBe(
+    "${{ inputs.website_checks_ubuntu_json }}",
+  );
+  expect(workflow.jobs.scope.outputs.json_quality_exclude).toBe(
+    "${{ steps.scope.outputs.json_quality_exclude }}",
+  );
   const job = workflow.jobs["json-quality"];
   expect(job.if).toBeUndefined();
   expect(job.needs).toBe("scope");
   expect(job.strategy.matrix.os).toEqual([ubuntu.runner, "windows-2025"]);
+  expect(job.strategy.matrix.exclude).toBe(
+    "${{ fromJSON(needs.scope.outputs.json_quality_exclude) }}",
+  );
   expect(job.permissions).toEqual({ contents: "read" });
   const runs = job.steps.map((step) => step.run).filter(Boolean);
   expect(
@@ -669,6 +683,36 @@ test("JSON quality always checks the full corpus on both platforms before consum
   );
   expect(workflow.jobs.complete.needs).toContain("json-quality");
 });
+
+test.each(["pr-validation.yml", "repository-checks.yml"])(
+  "%s checks generated JSON in the required website job before reporting its revision",
+  (file) => {
+    const workflow = parseYaml(
+      readFileSync(
+        new URL(`../.github/workflows/${file}`, import.meta.url),
+        "utf8",
+      ),
+    );
+    const { website, development, gate } = workflow.jobs;
+    const websiteRequired =
+      "contains(fromJSON(needs.select.outputs.plan).requiredJobs, 'website')";
+    expect(website.if).toContain(websiteRequired);
+    expect(development.with.website_checks_ubuntu_json).toBe(
+      `\${{ ${websiteRequired} }}`,
+    );
+    expect(website.steps.slice(-3)).toEqual([
+      { run: "npm run build:verify" },
+      { run: "npm run check:json:generated" },
+      {
+        id: "complete",
+        run: 'echo "verified-revision=$GITHUB_SHA" >> "$GITHUB_OUTPUT"',
+      },
+    ]);
+    expect(gate.needs).toEqual(
+      expect.arrayContaining(["website", "development"]),
+    );
+  },
+);
 
 test("Python-only work retains both platforms without installing Node dependencies", () => {
   const job = readWorkflow().jobs["python-tests"];

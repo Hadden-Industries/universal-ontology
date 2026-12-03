@@ -104,6 +104,7 @@ jobs:
         run: node scripts/installRepositoryNpm.js
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run build:verify
+      - run: npm run check:json:generated
       - id: complete
         run: echo "verified-revision=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
   development:
@@ -112,6 +113,7 @@ jobs:
     uses: ./.github/workflows/development-checks.yml
     with:
       plan: ${{ needs.select.outputs.plan }}
+      website_checks_ubuntu_json: ${{ contains(fromJSON(needs.select.outputs.plan).requiredJobs, 'website') }}
     permissions:
       contents: read
     cache-mode: read

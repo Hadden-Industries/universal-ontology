@@ -7,6 +7,7 @@ import { assertCheckPlan } from "./selectPullRequestChecks.js";
 import {
   consumerJobs,
   evaluatePullRequestChecks,
+  websiteChecksUbuntuJson,
 } from "./evaluatePullRequestChecks.js";
 import { nodeCheckArguments } from "./runPullRequestNodeChecks.js";
 import { meetsNodeTarget } from "./nodeTarget.js";
@@ -25,6 +26,8 @@ export function prQualificationJobConclusions(plan) {
     node: "success",
     "PR validation": "success",
   };
+  const platforms = [ubuntu.runner, "windows-2025"];
+  const websiteSuppliesUbuntuJson = websiteChecksUbuntuJson(plan, true);
   const definitions = {
     development: [
       ["scope", "Select relevant checks"],
@@ -63,9 +66,15 @@ export function prQualificationJobConclusions(plan) {
     }
     const selected = consumerJobs(plan, consumer);
     for (const [id, name, matrix] of definitionsForConsumer) {
+      const runners =
+        consumer === "development" &&
+        id === "json-quality" &&
+        websiteSuppliesUbuntuJson
+          ? platforms.slice(1)
+          : platforms;
       const names =
         selected[id] && matrix
-          ? [ubuntu.runner, "windows-2025"].map((os) =>
+          ? runners.map((os) =>
               name.includes("${{ matrix.os }}")
                 ? name.replace("${{ matrix.os }}", os)
                 : `${name} (${os})`,

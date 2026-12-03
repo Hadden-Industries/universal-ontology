@@ -11,6 +11,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ubuntu } from "../scripts/repositoryRunnerPolicy.js";
+
 function fixture() {
   const scopes = Object.fromEntries(
     CORE_CHECK_SCOPE_NAMES.map((s) => [s, s === "product_tests"]),
@@ -62,6 +64,47 @@ test("development completion requires the separately selected Node-backed Python
   expect(consumerJobs(plan, "development")["python-node-tests"]).toBe(true);
 });
 
+test.each([
+  ["false", false, []],
+  ["false", true, []],
+  ["true", false, []],
+  ["true", true, [{ os: ubuntu.runner }]],
+])(
+  "development scope with caller ownership %s and required website %s selects the Ubuntu exclusion",
+  (ownership, requiredWebsite, expected) => {
+    const { plan } = fixture();
+    plan.scopes.website_build = requiredWebsite;
+    plan.requiredJobs = requiredJobsForScopes(plan.scopes);
+    plan.revision = execFileSync("git", ["rev-parse", "HEAD"], {
+      encoding: "utf8",
+    }).trim();
+    const directory = mkdtempSync(join(tmpdir(), "uo-json-routing-"));
+    try {
+      const output = join(directory, "output");
+      execFileSync(
+        process.execPath,
+        ["scripts/evaluatePullRequestChecks.js", "--scopes"],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            PR_CHECK_PLAN: JSON.stringify(plan),
+            PR_CHECK_CANCELLED: "false",
+            PR_CHECK_WEBSITE_JSON: ownership,
+            GITHUB_SHA: plan.revision,
+            GITHUB_OUTPUT: output,
+          },
+        },
+      );
+      expect(readFileSync(output, "utf8").split("\n")).toContain(
+        `json_quality_exclude=${JSON.stringify(expected)}`,
+      );
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  },
+);
+
 test.each(["success", "failure", "cancelled", "skipped", "missing"])(
   "every development route requires fresh JSON completion: %s",
   (conclusion) => {
@@ -103,6 +146,54 @@ test.each(["success", "failure", "cancelled", "skipped", "missing"])(
       );
       expect(result.status).toBe(conclusion === "success" ? 0 : 1);
       expect(existsSync(output)).toBe(conclusion === "success");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  },
+);
+
+test.each(["current", "failure", "cancelled", "skipped", "missing", "stale"])(
+  "the website route admits only a successful current website result: %s",
+  (conclusion) => {
+    const { plan, results } = fixture();
+    plan.scopes.website_build = true;
+    plan.requiredJobs = requiredJobsForScopes(plan.scopes);
+    plan.revision = execFileSync("git", ["rev-parse", "HEAD"], {
+      encoding: "utf8",
+    }).trim();
+    const needs = Object.fromEntries(
+      Object.entries({ ...results, website: "success" }).map(
+        ([name, result]) => [
+          name,
+          { result, outputs: { "verified-revision": plan.revision } },
+        ],
+      ),
+    );
+    if (conclusion === "missing") delete needs.website;
+    else if (conclusion === "stale")
+      needs.website.outputs["verified-revision"] = plan.comparisonBase;
+    else if (conclusion !== "current") needs.website.result = conclusion;
+
+    const directory = mkdtempSync(join(tmpdir(), "uo-website-completion-"));
+    try {
+      const output = join(directory, "output");
+      const result = spawnSync(
+        process.execPath,
+        ["scripts/evaluatePullRequestChecks.js"],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            PR_CHECK_PLAN: JSON.stringify(plan),
+            PR_CHECK_RESULTS: JSON.stringify(needs),
+            PR_CHECK_CANCELLED: "false",
+            GITHUB_SHA: plan.revision,
+            GITHUB_OUTPUT: output,
+          },
+        },
+      );
+      expect(result.status).toBe(conclusion === "current" ? 0 : 1);
+      expect(existsSync(output)).toBe(conclusion === "current");
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

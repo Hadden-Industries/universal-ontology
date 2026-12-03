@@ -5,6 +5,9 @@ on:
       plan:
         required: true
         type: string
+      website_checks_ubuntu_json:
+        type: boolean
+        default: false
     outputs:
       verified-revision:
         value: ${{ jobs.complete.outputs.verified-revision }}
@@ -24,6 +27,7 @@ jobs:
       python_setup_tests: ${{ steps.scope.outputs.python_setup_tests }}
       agent_skills_lock: ${{ steps.scope.outputs.agent_skills_lock }}
       style_tooling: ${{ steps.scope.outputs.style_tooling }}
+      json_quality_exclude: ${{ steps.scope.outputs.json_quality_exclude }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,6 +42,8 @@ jobs:
         run: node scripts/evaluatePullRequestChecks.js --verify
       - name: Compare PR inputs before installing dependencies
         id: scope
+        env:
+          PR_CHECK_WEBSITE_JSON: ${{ inputs.website_checks_ubuntu_json }}
         run: node scripts/evaluatePullRequestChecks.js --scopes
     cache-mode: none
   documentation:
@@ -78,6 +84,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-26.04, windows-2025]
+        exclude: ${{ fromJSON(needs.scope.outputs.json_quality_exclude) }}
     runs-on: ${{ matrix.os }}
     name: JSON quality (${{ matrix.os }})
     permissions:
