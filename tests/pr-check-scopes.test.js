@@ -309,6 +309,7 @@ describe("native Git PR check selection", () => {
   test.each([
     "tests/test_set_up_mcp_servers.py",
     "tests/test_editing_policy_rendering.py",
+    "tests/test_website_publication_cli.py",
     "scripts/check_website_publication.py",
     "tests/test_future_tool.py",
     "tests/test_import_catalogs.py/unknown.py",
@@ -1016,6 +1017,7 @@ describe("native Git PR check selection", () => {
     ["scripts/verifyFullOntologyBuild.js", ["product_tests", "website_build"]],
     ["scripts/ontology_policy/publication.py", ["website_build"]],
     ["scripts/check_website_publication.py", ["website_build"]],
+    ["tests/test_website_publication_cli.py", ["website_build"]],
     ["scripts/build/staticSiteRecipe.mjs", ["website_build"]],
     ["docs/sdlc/baselines/issue-1/v1.json", []],
     ["docs/sdlc/verification.md", []],

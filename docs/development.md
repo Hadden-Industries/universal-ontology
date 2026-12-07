@@ -111,7 +111,6 @@ Ordinary development and contribution do not need them.
 | `npm run plan:skill-reconciliation`                  | Stage remote skills selected by `skills-lock.json` using `skills@latest` and additional agent/policy options from `repository-skills.json`; show the exact diff and plan ID. Optional pins remain in the native lock. |
 | `npm run apply:skill-reconciliation-plan -- PLAN_ID` | Apply that reviewed candidate without reacquisition. Preserve unrelated skills and native lock entries; recovery is available through the shared CLI.                                                                 |
 | `npm run set-up:mcp-servers -- --help`               | Show the MCP server installer's options before choosing its download/network actions. `--check` only verifies the checked-in host configuration documents.                                                            |
-| `npm run build:production -- APPROVED_REQUEST.json`  | Run the independently installed static site build tool on the [approved request](#build-a-signed-website-candidate) to produce a sealed candidate.                                                                    |
 
 ## Verification commands
 
@@ -309,13 +308,13 @@ Python source edits retain their existing independent checks; style-tool/configu
 ### Build a signed website candidate
 
 Use the independently provisioned and digest-pinned `@hadden-industries/static-site-build` installation with a controller-approved build request.
-Expose that installation's `build-static-site` executable to the command using the approved Node runtime.
+Set the PowerShell variables below to the absolute paths of the controller-approved Node executable, the approved installed package's `cli.mjs`, and the approved request JSON.
 
-```sh
-npm run build:production -- APPROVED_REQUEST.json
+```powershell
+& $ApprovedNode $ApprovedStaticSiteBuildCli $ApprovedBuildRequest
 ```
 
-The script invokes `build-static-site APPROVED_REQUEST.json`.
+The installed tool emits the sealed candidate directory.
 Use `npm run build:verify` for the local Vite build and the CI generated-output check.
 
 The request selects site `universal-ontology`, the full reviewed Git commit, the trusted signer, the publication contract, and `scripts/build/staticSiteRecipe.mjs` by its exact approved digest.

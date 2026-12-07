@@ -174,6 +174,7 @@ class NativeModuleFamiliesTest(unittest.TestCase):
                 (
                     "test_editing_policy_rendering.py",
                     "test_set_up_mcp_servers.py",
+                    "test_website_publication_cli.py",
                 )
             ),
         )

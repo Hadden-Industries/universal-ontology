@@ -397,6 +397,7 @@ export const CHECK_INPUTS = {
     "docs/uml",
     "scripts/check_website_publication.py",
     "scripts/ontology_policy/publication.py",
+    "tests/test_website_publication_cli.py",
     "scripts/rdfXmlToJsonLd.js",
     "scripts/jsonLdToCsv.js",
     "core",

@@ -35,7 +35,6 @@
     "check:editing-policy:accessibility": "node scripts/verifyEditingPolicyAccessibility.mjs",
     "install:editing-policy-browser": "node node_modules/playwright/cli.js install --with-deps --only-shell chromium",
     "build": "vite build",
-    "build:production": "build-static-site",
     "build:verify": "node node_modules/vite/bin/vite.js build",
     "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js",
     "test:node": "npm test -- --runInBand --testPathIgnorePatterns=\"/node_modules/|/.sdlc/runtime/\"",

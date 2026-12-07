@@ -37,6 +37,28 @@ export async function readNativeQualificationEvidence(reportDirectory) {
   };
 }
 
+export function parseNativeQualificationVerdict(output, qualification) {
+  const verdict = JSON.parse(output);
+  const expectedArtifacts = new Set(
+    qualification.modules.map(({ locator }) => locator),
+  );
+  if (
+    verdict?.receipt_purpose !== "latest-active" ||
+    !/^sha256:[0-9a-f]{64}$/u.test(verdict.policy_identity) ||
+    verdict.policy_identity !== qualification.policyIdentity ||
+    !Array.isArray(verdict.bound_artifacts) ||
+    expectedArtifacts.size === 0 ||
+    verdict.bound_artifacts.length !== expectedArtifacts.size ||
+    new Set(verdict.bound_artifacts).size !== expectedArtifacts.size ||
+    !verdict.bound_artifacts.every((path) => expectedArtifacts.has(path))
+  ) {
+    throw new Error(
+      "The native publication gate did not return the expected qualification verdict.",
+    );
+  }
+  return verdict;
+}
+
 function pinnedPath(profile, id, kind = "file") {
   const tool = profile.inputs.find((entry) => entry.id === id);
   if (!tool || !isAbsolute(tool.path) || (tool.kind ?? "file") !== kind) {
@@ -205,8 +227,10 @@ export function createDriver(request, tools) {
       ) {
         throw new Error("The candidate differs from the native website build.");
       }
-      const verdict = JSON.parse(
-        await runPython(job, "Checking native ontology publication evidence", [
+      const output = await runPython(
+        job,
+        "Checking native ontology publication evidence",
+        [
           join(job.sourceRoot, "scripts/check_website_publication.py"),
           "--repository",
           job.sourceRoot,
@@ -216,9 +240,13 @@ export function createDriver(request, tools) {
           reports,
           "--node",
           node,
-        ]),
+        ],
       );
       const nativeEvidence = await readNativeQualificationEvidence(reports);
+      const verdict = parseNativeQualificationVerdict(
+        output,
+        JSON.parse(nativeEvidence.receipts["qualification-receipt.json"]),
+      );
       const receiptPath = join(job.privateRoot, "ontology-qualification.json");
       await writeFile(
         receiptPath,

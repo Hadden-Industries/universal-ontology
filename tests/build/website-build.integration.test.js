@@ -17,7 +17,10 @@ import { jest } from "@jest/globals";
 import { FileSystemConfigLoader, HtmlValidate } from "html-validate";
 
 import { addOntologyReferences } from "../../scripts/build/buildWebsiteCandidate.js";
-import { readNativeQualificationEvidence } from "../../scripts/build/staticSiteRecipe.mjs";
+import {
+  parseNativeQualificationVerdict,
+  readNativeQualificationEvidence,
+} from "../../scripts/build/staticSiteRecipe.mjs";
 
 // Each case launches one or two complete Vite builds in fresh Node processes.
 jest.setTimeout(30_000);
@@ -318,6 +321,30 @@ test("a fresh recipe emits the website and its native receipt in separate attemp
   } finally {
     await rm(attempt, { recursive: true, force: true });
     await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("the recipe requires a recognizable native verdict bound to the exact qualification", () => {
+  const policyIdentity = `sha256:${"a".repeat(64)}`;
+  const locator = "src/universal/core/20260912";
+  const qualification = { policyIdentity, modules: [{ locator }] };
+  const passed = {
+    receipt_purpose: "latest-active",
+    policy_identity: policyIdentity,
+    bound_artifacts: [locator],
+  };
+  expect(
+    parseNativeQualificationVerdict(JSON.stringify(passed), qualification),
+  ).toEqual(passed);
+  for (const invalid of [
+    {},
+    { ...passed, receipt_purpose: "draft" },
+    { ...passed, policy_identity: `sha256:${"b".repeat(64)}` },
+    { ...passed, bound_artifacts: ["src/universal/core/other"] },
+  ]) {
+    expect(() =>
+      parseNativeQualificationVerdict(JSON.stringify(invalid), qualification),
+    ).toThrow("did not return the expected qualification verdict");
   }
 });
 
