@@ -1014,7 +1014,14 @@ describe("native Git PR check selection", () => {
     ["src/iso-iec/11179/-3/ed-4/20260912", ["website_build"]],
     ["src/external/skos.rdf", ["website_build"]],
     ["core/catalog-v001.xml", ["website_build"]],
-    ["scripts/verifyFullOntologyBuild.js", ["product_tests", "website_build"]],
+    [
+      "scripts/verifyFullOntologyBuild.js",
+      ["product_tests", "python_tests", "website_build"],
+    ],
+    [
+      "scripts/build/fullOntologyAssets.js",
+      ["product_tests", "python_tests", "website_build"],
+    ],
     ["scripts/ontology_policy/publication.py", ["website_build"]],
     ["scripts/check_website_publication.py", ["website_build"]],
     ["tests/test_website_publication_cli.py", ["website_build"]],

@@ -209,6 +209,8 @@ export const CHECK_INPUTS = {
     "requirements.lock.txt",
     ".github/workflows/development-checks.yml",
     "scripts/runRepositoryPython.js",
+    "scripts/verifyFullOntologyBuild.js",
+    "scripts/build/fullOntologyAssets.js",
     ":(glob)scripts/**/*.py",
     ":(glob)tests/**/*.py",
     "tests/fixtures",
