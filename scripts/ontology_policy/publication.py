@@ -1,6 +1,6 @@
 """Publication gate: only a qualified, unchanged active set may be uploaded.
 
-The signed website recipe and the incumbent uploader both use this gate.
+The signed website recipe uses this gate before sealing a candidate.
 It refuses a missing, non-qualifying or diagnostic
 receipt; any active artifact whose bytes differ from the qualified digest; a
 policy, authority or lock identity that changed since qualification; a module

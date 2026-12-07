@@ -309,7 +309,7 @@ describe("native Git PR check selection", () => {
   test.each([
     "tests/test_set_up_mcp_servers.py",
     "tests/test_editing_policy_rendering.py",
-    "tests/test_upload_to_s3.py",
+    "scripts/check_website_publication.py",
     "tests/test_future_tool.py",
     "tests/test_import_catalogs.py/unknown.py",
     "scripts/runTestsInParallel.py",
@@ -323,7 +323,7 @@ describe("native Git PR check selection", () => {
     expect(corePlan().scopes.python_setup_tests).toBe(true);
   });
 
-  test.each(["docs/development.md", "tests/test_upload_to_s3.py"])(
+  test.each(["docs/development.md", "scripts/check_website_publication.py"])(
     "mixed Python-only test and %s retains Node-backed assurance",
     (other) => {
       const paths = ["tests/test_import_catalogs.py", other];
@@ -1015,7 +1015,8 @@ describe("native Git PR check selection", () => {
     ["core/catalog-v001.xml", ["website_build"]],
     ["scripts/verifyFullOntologyBuild.js", ["product_tests", "website_build"]],
     ["scripts/ontology_policy/publication.py", ["website_build"]],
-    ["scripts/upload_to_s3.py", ["website_build"]],
+    ["scripts/check_website_publication.py", ["website_build"]],
+    ["scripts/build/staticSiteRecipe.mjs", ["website_build"]],
     ["docs/sdlc/baselines/issue-1/v1.json", []],
     ["docs/sdlc/verification.md", []],
     ["docs/sdlc/README.md", []],

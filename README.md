@@ -25,7 +25,6 @@ It records the bootstrap pip version, installs the hash-locked `requirements.loc
 
 It configures no agent, workflow, hook trust, MCP server or skill.
 An unusable existing `.venv` causes setup to stop so it can be repaired manually.
-AWS CLI is checked and produces a warning if unavailable; it is needed for S3 uploads, and setup does not install it.
 
 The Git hook command sets repository-local `core.hooksPath` to `.githooks`, replacing any previous local value.
 Run it once per clone; it is safe to rerun.
@@ -41,13 +40,19 @@ The hook uses `.venv/Scripts/python.exe` on Windows or `.venv/bin/python` on mac
 Use the [editing policy guide](docs/policy/README.md) to find the SHACL rule for a proposed change.
 
 The policy itself lives in `policy/*.ttl` (SHACL is the source of truth) and its human-readable projection is generated into [docs/policy/Editing-Policy.generated.md](docs/policy/Editing-Policy.generated.md) (`npm run generate:editing-policy`; `npm run check:editing-policy` fails when it is stale).
-`policy/activation.ttl` records the active module set; `npm run validate:ontologies -- --purpose latest-active` qualifies it and writes the receipt that the publication gate in `scripts/upload_to_s3.py` requires.
+`policy/activation.ttl` records the active module set.
+`npm run validate:ontologies -- --purpose latest-active` qualifies it and writes the receipt required by the [native publication gate](scripts/ontology_policy/publication.py).
 
 On GitHub, [the ontology validation workflow](.github/workflows/ontology-validation.yml) runs on pushes and pull requests.
 It provisions Python and dependencies on the runner, then calls the same `scripts/validate_ontologies.py` with `--diff-base` and `--diff-head` to select the commit range and `--purpose draft` for the diagnostics; a separate job qualifies the latest active set on Linux and Windows with Apache Jena as the second engine.
 
 It does not invoke the local pre-commit hook or require its `.venv`.
 Pushing commits to GitHub does not itself run the pre-commit hook.
+
+### Build a website release candidate
+
+Use the [signed website build procedure](docs/development.md#build-a-signed-website-candidate) to build the reviewed commit with the installed static site build tool.
+Give the sealed candidate to the [shared AWS publisher](https://github.com/Hadden-Industries/amazon-aws/blob/main/docs/static-site-publication.md) for independent inspection, preview and separately authorized publication.
 
 ## Development guide
 

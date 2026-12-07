@@ -143,7 +143,6 @@ beforeEach(() => {
     npm_execpath: npmCliPath,
   });
   consoleLogSpy = jest.spyOn(console, "log").mockImplementation(() => {});
-  jest.spyOn(console, "warn").mockImplementation(() => {});
 
   // Package downloads and interpreter provisioning are the external boundary.
   // Directory inspection and preservation still use the real filesystem.
@@ -157,9 +156,6 @@ beforeEach(() => {
         return createCommandResult(
           commandArguments[1] === "--version" ? "12.2.0\n" : "",
         );
-      }
-      if (executablePath === "aws") {
-        return createCommandResult("aws-cli/2.30.0\n");
       }
       if (commandArguments[0] === "--version") {
         return createCommandResult("Python 3.15.0\n");
@@ -253,7 +249,6 @@ test.each([
         ["-m", "pip", "list", "--format=json"],
       ],
       [virtualEnvironmentPythonExecutablePath, ["-m", "pip", "check"]],
-      ["aws", ["--version"]],
     ]);
     for (const [, , options] of spawnSyncMock.mock.calls) {
       expect(options.cwd).toBe(repositoryRoot);
@@ -276,7 +271,7 @@ test("preserves an existing virtual environment and uses its interpreter", () =>
 
   expect(readFileSync(markerPath, "utf8")).toBe("preserve this environment");
   const pythonCommands = spawnSyncMock.mock.calls.filter(
-    ([executable]) => executable !== process.execPath && executable !== "aws",
+    ([executable]) => executable !== process.execPath,
   );
   expect(pythonCommands.map(([executable]) => executable)).toEqual(
     Array(5).fill(getPythonVirtualEnvironmentExecutablePath()),
@@ -482,10 +477,10 @@ test("installs dependencies without configuring a workflow, skills, MCP servers,
   const commands = spawnSyncMock.mock.calls.map(([executable, args]) =>
     [executable, ...args].join(" "),
   );
-  expect(commands).toHaveLength(9);
+  expect(commands).toHaveLength(8);
   for (const command of commands) {
     expect(command).not.toMatch(
-      /sdlc|skill|mcp|plugin|hooksPath|upload_to_s3|deploy|\.py(?:\s|$)/iu,
+      /sdlc|skill|mcp|plugin|hooksPath|\baws\b|deploy|\.py(?:\s|$)/iu,
     );
   }
   const pythonExecutable = getPythonVirtualEnvironmentExecutablePath();
@@ -509,19 +504,4 @@ test("stops when npm is terminated by a signal", () => {
     /SIGTERM/,
   );
   expect(spawnSyncMock).toHaveBeenCalledTimes(1);
-});
-
-test.each([
-  { ...createCommandResult("", null), error: new Error("ENOENT") },
-  createCommandResult("", 1),
-])("reports unavailable AWS CLI as a warning", (result) => {
-  const successfulCommand = spawnSyncMock.getMockImplementation();
-  spawnSyncMock.mockImplementation((executable, args, options) =>
-    executable === "aws"
-      ? result
-      : successfulCommand(executable, args, options),
-  );
-
-  expect(() => setUpDevelopmentEnvironment({ repositoryRoot })).not.toThrow();
-  expect(console.warn).toHaveBeenCalledWith(expect.stringMatching(/AWS CLI/));
 });

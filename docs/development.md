@@ -29,8 +29,7 @@ npm run configure:git-hooks
 - checks Node.js against the installed npm's supported range, applies the manifest's native npm minimum, and checks Python;
 - runs `npm ci --include=dev --ignore-scripts --engine-strict` from `package-lock.json` so npm enforces the installed dependencies' Node requirements;
 - creates `.venv` if it does not exist (an unusable existing `.venv` stops setup so you can repair it), then installs `requirements.lock.txt` with `--require-hashes --only-binary=:all:` and refuses a `.venv` whose installed distributions differ from that lock;
-- runs `pip check`;
-- warns if the AWS CLI is missing (only deployment needs it).
+- runs `pip check`.
 
 It installs nothing globally and configures no agent, workflow, hook trust, MCP server or skill.
 `requirements.txt` holds the ontology runtime dependencies and `requirements-dev.txt` the development tools; `requirements.lock.txt` is their resolved, hash-pinned closure.
@@ -112,7 +111,7 @@ Ordinary development and contribution do not need them.
 | `npm run plan:skill-reconciliation`                  | Stage remote skills selected by `skills-lock.json` using `skills@latest` and additional agent/policy options from `repository-skills.json`; show the exact diff and plan ID. Optional pins remain in the native lock. |
 | `npm run apply:skill-reconciliation-plan -- PLAN_ID` | Apply that reviewed candidate without reacquisition. Preserve unrelated skills and native lock entries; recovery is available through the shared CLI.                                                                 |
 | `npm run set-up:mcp-servers -- --help`               | Show the MCP server installer's options before choosing its download/network actions. `--check` only verifies the checked-in host configuration documents.                                                            |
-| `npm run publish:website`                            | Upload built site assets to S3. Requires the AWS CLI and separate authorization; refuses to publish without a current qualification receipt (see below).                                                              |
+| `npm run build:production -- APPROVED_REQUEST.json`  | Run the independently installed static site build tool on the [approved request](#build-a-signed-website-candidate) to produce a sealed candidate.                                                                    |
 
 ## Verification commands
 
@@ -192,29 +191,6 @@ The repository commands are:
 Checks do not build or fix files.
 CI builds with `build:verify` before the generated-output gate; missing required outputs fail.
 
-### Build a signed website candidate
-
-Use the independently provisioned and digest-pinned `@hadden-industries/static-site-build` installation with a controller-approved build request.
-Invoke its installed `cli.mjs` with the approved Node executable and the request JSON path.
-The request selects site `universal-ontology`, the full reviewed Git commit, the trusted signer, the publication contract, and `scripts/build/staticSiteRecipe.mjs` by its exact approved digest.
-Require product check `ontology-qualification` and choose a private candidate parent outside the checkout.
-
-Set `source.paths` to capture these tracked inputs from the selected commit.
-
-- Root toolchain and website configuration files `.node-version`, `.npmrc`, `.python-version`, `package.json`, `package-lock.json`, `requirements.lock.txt`, and `vite.config.mjs`.
-- Website, policy, scripts and dependency source trees `src`, `templates`, `policy`, `scripts`, `packages`, `patches`, and `vendor`.
-- Native import-resolution inputs `docs/import-closure/contract.v1.json` and the complete `core`, `extended`, `reference-data`, `iso-31073`, and `iso-iec11179-3` trees, including their local ontology catalogs.
-
-The tooling profile pins `node`, `npm-cli`, the complete `npm-installation`, `python`, `python-installation`, `python-runtime`, and the separately approved `release-attestor`.
-Provide `npm-cli` at `bin/npm-cli.js` in the pinned npm installation.
-Provision the approved interpreter and hash-locked wheels in a dedicated `.venv` using `requirements.lock.txt` from the reviewed commit.
-Pin the complete virtual environment as `python-installation` and its base Python installation as `python-runtime`.
-The recipe checks the exact Node and npm versions before installing npm dependencies in the signed source capture.
-It checks the actual Python version and installed distributions against the captured inputs before qualification.
-
-The recipe writes the Vite website and both native receipts into separate attempt directories.
-It checks the SHACL qualification receipt and the full-ontology-build receipt against the actual candidate, then retains both exact JSON receipts, the referenced SHACL report, and its Turtle results graph in the private product evidence.
-Pass the sealed candidate to the publisher for independent admission under the registered policy.
 The small `scripts/runRepositoryJsonQuality.js` adapter owns only the bound repository root and these additive generated-output requirements.
 The supplier owns discovery, argument validation, checking and writes.
 Its repository session exposes `check()`; consume through `execution-terminal` and close the session in `finally`.
@@ -330,9 +306,51 @@ Python source edits retain their existing independent checks; style-tool/configu
 
 ## Publication safeguards
 
-`scripts/validate_ontologies.py --purpose latest-active` writes its qualification receipt under `.sdlc/runtime/policy-reports` (ignored by Git; `--report-directory` selects another location).
-`scripts/upload_to_s3.py` reads the same receipt and refuses to publish when it is missing, was produced for a diagnostic purpose, or no longer matches the current policy, authority snapshot, dependency lock, active module set, sources or built artifacts.
-Historical receipts do not qualify a later publication.
+### Build a signed website candidate
+
+Use the independently provisioned and digest-pinned `@hadden-industries/static-site-build` installation with a controller-approved build request.
+Expose that installation's `build-static-site` executable to the command using the approved Node runtime.
+
+```sh
+npm run build:production -- APPROVED_REQUEST.json
+```
+
+The script invokes `build-static-site APPROVED_REQUEST.json`.
+Use `npm run build:verify` for the local Vite build and the CI generated-output check.
+
+The request selects site `universal-ontology`, the full reviewed Git commit, the trusted signer, the publication contract, and `scripts/build/staticSiteRecipe.mjs` by its exact approved digest.
+Require product check `ontology-qualification` and choose a private candidate parent outside the checkout.
+
+Set `source.paths` to capture these tracked inputs from the selected commit.
+
+- Root toolchain and website configuration files `.node-version`, `.npmrc`, `.python-version`, `package.json`, `package-lock.json`, `requirements.lock.txt`, and `vite.config.mjs`.
+- Website, policy, scripts and dependency source trees `src`, `templates`, `policy`, `scripts`, `packages`, `patches`, and `vendor`.
+- Native import-resolution inputs `docs/import-closure/contract.v1.json` and the complete `core`, `extended`, `reference-data`, `iso-31073`, and `iso-iec11179-3` trees, including their local ontology catalogs.
+
+The tooling profile pins `node`, `npm-cli`, the complete `npm-installation`, `python`, `python-installation`, `python-runtime`, and the separately approved `release-attestor`.
+Provide `npm-cli` at `bin/npm-cli.js` in the pinned npm installation.
+Provision the approved interpreter and hash-locked wheels in a dedicated `.venv` using `requirements.lock.txt` from the reviewed commit.
+Pin the complete virtual environment as `python-installation` and its base Python installation as `python-runtime`.
+The recipe checks the exact Node and npm versions before installing npm dependencies in the signed source capture.
+It checks the actual Python version and installed distributions against the captured inputs before qualification.
+
+### Submit the sealed candidate to the publisher
+
+Use the [shared AWS publisher runbook](https://github.com/Hadden-Industries/amazon-aws/blob/main/docs/static-site-publication.md) from the separately provisioned publisher environment.
+Pass the sealed candidate directory reported by the build, along with the independently trusted `universal-ontology` registration.
+Use `inspect-candidate` to verify its signed evidence locally and `preview` to compute the read-only AWS delta.
+Use `publish` only with separate publication authorization and the approved manifest, evidence and origin confirmation.
+
+The AWS target registration owns the protection of `external/*.url` keys and independently published query or materialization channels.
+The website's source inventory excludes `src/external/*.url`, including nested sidecars, and the finished website candidate carries only the website's owned bytes.
+
+### Native qualification checks
+
+`scripts/validate_ontologies.py --purpose latest-active` writes its local qualification receipt under `.sdlc/runtime/policy-reports`.
+Use `--report-directory` to select a different destination.
+The signed recipe writes its website and both native receipts into separate attempt directories.
+The native publication gate refuses missing, diagnostic or stale receipts and verifies the policy, authority snapshots, dependency lock, active artifacts and built representations against the candidate.
+The recipe retains the exact qualification and full-build receipts, the referenced SHACL report, and its Turtle results graph in private product evidence.
 
 The website build also discovers every valid dated ontology at or after `20260714` under the three ontology source roots.
 Roots declaring imports get freshly materialized `-full`, `-full.jsonld`, `-full.csv` and `-full.xmi` outputs, using checked-in release mappings and local catalogs with network acquisition disabled.

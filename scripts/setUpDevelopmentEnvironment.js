@@ -289,20 +289,6 @@ export function setUpDevelopmentEnvironment({
     virtualEnvironmentPythonExecutablePath,
     ["-m", "pip", "check"],
   );
-  try {
-    const awsCliVersion = runRequiredCommand(
-      "AWS CLI verification",
-      "aws",
-      ["--version"],
-      { captureOutput: true },
-    );
-    console.log(`AWS CLI detected: ${awsCliVersion}`);
-  } catch (error) {
-    console.warn(
-      `${error.message}\nAWS CLI is required for S3 uploads. Install AWS CLI v2 before deploying: https://aws.amazon.com/cli/`,
-    );
-  }
-
   console.log("Development dependencies are installed.");
 }
 
