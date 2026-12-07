@@ -10,6 +10,7 @@ import {
   readdir,
   lstat,
   open,
+  realpath,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import {
@@ -56,6 +57,11 @@ const binarySort = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 function context(options) {
   const repositoryDirectory = resolve(options.repositoryDirectory);
+  const reportDirectory = resolve(
+    options.reportDirectory ??
+      resolve(repositoryDirectory, ".sdlc/runtime/policy-reports"),
+  );
+  const reportRelativePath = relative(repositoryDirectory, reportDirectory);
   return {
     repositoryDirectory,
     sourceDirectory: resolve(
@@ -64,10 +70,13 @@ function context(options) {
     outputDirectory: resolve(
       options.outputDirectory ?? resolve(repositoryDirectory, "dist"),
     ),
-    reportDirectory: resolve(
-      options.reportDirectory ??
-        resolve(repositoryDirectory, ".sdlc/runtime/policy-reports"),
-    ),
+    reportDirectory,
+    reportRoot:
+      isAbsolute(reportRelativePath) ||
+      reportRelativePath === ".." ||
+      reportRelativePath.startsWith(`..${sep}`)
+        ? reportDirectory
+        : repositoryDirectory,
   };
 }
 
@@ -591,12 +600,9 @@ async function assertOutputs(ctx, receipt) {
 /** Read-only publication admission recomputes source selection and checks all required and forbidden paths. */
 export async function verifyFullOntologyBuild(options) {
   const ctx = context(options);
-  const receipt = JSON.parse(
-    await readFile(
-      resolve(ctx.reportDirectory, "full-ontology-build.json"),
-      "utf8",
-    ),
-  );
+  const receiptPath = resolve(ctx.reportDirectory, "full-ontology-build.json");
+  await containedPath(ctx.reportRoot, receiptPath);
+  const receipt = JSON.parse(await readFile(receiptPath, "utf8"));
   if (
     receipt.schemaVersion !== 2 ||
     receipt.cutoff !== FULL_ONTOLOGY_CUTOFF ||
@@ -639,9 +645,13 @@ export async function verifyFullOntologyBuild(options) {
 /** Acquire exclusive generation ownership and invalidate old publication evidence before a build begins. */
 export async function beginFullOntologyBuild(options) {
   const ctx = context(options);
-  await containedPath(ctx.repositoryDirectory, ctx.reportDirectory);
+  await containedPath(ctx.reportRoot, ctx.reportDirectory);
   await containedPath(ctx.outputDirectory, ctx.outputDirectory);
   await mkdir(ctx.reportDirectory, { recursive: true });
+  if ((await realpath(ctx.reportDirectory)) !== ctx.reportDirectory)
+    throw new Error(
+      `Linked full ontology report directory: ${ctx.reportDirectory}`,
+    );
   await mkdir(ctx.outputDirectory, { recursive: true });
   await containedPath(ctx.outputDirectory, ctx.outputDirectory);
   const lockPath = resolve(
@@ -652,7 +662,7 @@ export async function beginFullOntologyBuild(options) {
   let previous;
   const receiptPath = resolve(ctx.reportDirectory, "full-ontology-build.json");
   try {
-    await containedPath(ctx.repositoryDirectory, receiptPath);
+    await containedPath(ctx.reportRoot, receiptPath);
     try {
       previous = JSON.parse(await readFile(receiptPath, "utf8"));
       const candidates = previous.candidates;

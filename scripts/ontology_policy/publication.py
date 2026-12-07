@@ -1,7 +1,7 @@
 """Publication gate: only a qualified, unchanged active set may be uploaded.
 
-The gate is consulted by scripts/upload_to_s3.py immediately before the
-external uploader runs. It refuses a missing, non-qualifying or diagnostic
+The signed website recipe and the incumbent uploader both use this gate.
+It refuses a missing, non-qualifying or diagnostic
 receipt; any active artifact whose bytes differ from the qualified digest; a
 policy, authority or lock identity that changed since qualification; a module
 set that is only partly covered; and a derived `dist/` copy that differs from
@@ -17,7 +17,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from .authorities import AUTHORITIES_DIRECTORY, authority_identities
+from .authorities import authority_identities
 from .modules import load_owned_modules
 from .namespaces import REPOSITORY_ROOT
 from .policy import load_policy
@@ -55,7 +55,9 @@ def check_publication_gate(
             f"No qualification receipt at {receipt_path}; run the latest-active or candidate qualification first."
         )
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-    if not receipt.get("qualifies"):
+    if receipt.get("receiptVersion") != 1:
+        raise PublicationRefusal("Unsupported qualification receipt version.")
+    if receipt.get("qualifies") is not True:
         raise PublicationRefusal("The receipt does not qualify activation.")
     if receipt.get("purpose") not in ("latest-active", "candidate"):
         raise PublicationRefusal(
@@ -112,19 +114,23 @@ def check_publication_gate(
 def check_repository_publication(
     repository: Path = REPOSITORY_ROOT,
     report_directory: Path | None = None,
-    authorities_directory: Path = AUTHORITIES_DIRECTORY,
+    authorities_directory: Path | None = None,
     dist_directory: Path | None = None,
+    node_executable: Path | None = None,
 ) -> GateVerdict:
     """Gate the real repository: recorded active artifacts, current policy, authorities and lock."""
-    policy = load_policy()
+    policy_directory = repository / "policy"
+    policy = load_policy(policy_directory)
     if report_directory is None:
         report_directory = repository / ".sdlc/runtime/policy-reports"
+    if authorities_directory is None:
+        authorities_directory = policy_directory / "authorities"
     from .validation import required_authorities
 
     required = required_authorities(policy)
     active = {
         str(m.iri): m.active_artifact_path
-        for m in load_owned_modules()
+        for m in load_owned_modules(policy_directory)
         if m.active_artifact_path
     }
     candidate = dist_directory if dist_directory is not None else repository / "dist"
@@ -139,7 +145,7 @@ def check_repository_publication(
         lock_identity=lock_identity(repository),
         dist_directory=candidate,
     )
-    node = shutil.which("node")
+    node = str(node_executable) if node_executable is not None else shutil.which("node")
     if node is None:
         raise PublicationRefusal(
             "Node.js is required to verify full ontology build evidence."

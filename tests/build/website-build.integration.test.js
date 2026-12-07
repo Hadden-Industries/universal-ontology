@@ -128,8 +128,8 @@ window.loadDeferredFeature = () => import("./DeferredFixtureFeature.js");
   return { root, sourceDirectory, outputDirectory, headPartialPath };
 }
 
-async function runViteBuild(fixture, failure) {
-  await execFileAsync(
+async function runViteBuild(fixture, failure, reportDirectory) {
+  return execFileAsync(
     process.execPath,
     [
       join(process.cwd(), "tests", "build", "run-vite-build.js"),
@@ -137,11 +137,69 @@ async function runViteBuild(fixture, failure) {
       fixture.sourceDirectory,
       fixture.outputDirectory,
       fixture.headPartialPath,
-      ...(failure ? [failure] : []),
+      ...(reportDirectory ? ["", reportDirectory] : failure ? [failure] : []),
     ],
     { cwd: process.cwd() },
   );
 }
+
+test("a fresh recipe emits the website and its native receipt in separate attempt directories", async () => {
+  const fixture = await createWebsiteFixture();
+  const attempt = await mkdtemp(join(tmpdir(), "uo-vite-candidate-"));
+  try {
+    const outputDirectory = join(attempt, "dist");
+    const reportDirectory = join(attempt, "private", "reports");
+    await mkdir(outputDirectory);
+    await put(
+      fixture.root,
+      ".sdlc/runtime/policy-reports/full-ontology-build.json",
+      "stale verification evidence",
+    );
+    const { stdout } = await runViteBuild(
+      { ...fixture, outputDirectory },
+      undefined,
+      reportDirectory,
+    );
+    const declarations = JSON.parse(stdout.trim().split("\n").at(-1));
+    const paths = new Map(
+      declarations.map(({ path, ...data }) => [path, data]),
+    );
+    expect(paths.get("ontology.html").references).toEqual(
+      expect.arrayContaining(["ontology.css", "ontology.js"]),
+    );
+    expect(paths.get("ontology.js").references).toContain(
+      "DeferredFixtureFeature.js",
+    );
+    expect(paths.has("projection/field-property-history.v1.json")).toBe(true);
+    expect(paths.has("external/kept.rdf")).toBe(true);
+    expect(paths.has("universal/core/latest.jsonld")).toBe(true);
+    expect(paths.has("sentinel.txt")).toBe(false);
+    await expectMissing(outputDirectory, [
+      "sentinel.txt",
+      "full-ontology-build.json",
+      "qualification-receipt.json",
+    ]);
+    await expectExisting(reportDirectory, ["full-ontology-build.json"]);
+    await expect(
+      readFile(join(fixture.outputDirectory, "sentinel.txt"), "utf8"),
+    ).resolves.toBe("preserve me");
+    await expect(
+      readFile(
+        join(
+          fixture.root,
+          ".sdlc/runtime/policy-reports/full-ontology-build.json",
+        ),
+        "utf8",
+      ),
+    ).resolves.toBe("stale verification evidence");
+    await expect(
+      runViteBuild({ ...fixture, outputDirectory }, undefined, reportDirectory),
+    ).rejects.toThrow("requires an empty, unlinked output directory");
+  } finally {
+    await rm(attempt, { recursive: true, force: true });
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
 
 test("a failing Vite output hook cannot seal a receipt even when full files already exist", async () => {
   const fixture = await createWebsiteFixture();

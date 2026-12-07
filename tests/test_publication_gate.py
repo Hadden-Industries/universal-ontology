@@ -6,6 +6,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPOSITORY_ROOT / "scripts"))
@@ -13,6 +15,7 @@ sys.path.insert(0, str(REPOSITORY_ROOT / "scripts"))
 from ontology_policy.publication import (  # noqa: E402
     PublicationRefusal,
     check_publication_gate,
+    check_repository_publication,
 )
 
 MODULE = "https://haddenindustries.com/ontology/policy/activation/core"
@@ -127,6 +130,76 @@ class PublicationGateTest(unittest.TestCase):
         (self.root / "dist" / "universal" / "core" / "20260714").unlink()
         with self.assertRaisesRegex(PublicationRefusal, "derived"):
             self.gate()
+
+    def test_repository_gate_uses_the_selected_candidate_and_private_reports(self):
+        private_reports = self.root / "private" / "policy"
+        private_reports.mkdir(parents=True)
+        candidate = self.root / "candidate"
+        (self.root / "dist").rename(candidate)
+        receipt_path = private_reports / "qualification-receipt.json"
+        node = self.root / "pinned-node"
+        (self.root / "requirements.lock.txt").write_text("locked", encoding="utf-8")
+        self.receipt["lockIdentity"] = sha(b"locked")
+        self.write_receipt()
+        module = SimpleNamespace(iri=MODULE, active_artifact_path=self.active[MODULE])
+        options = dict(
+            repository=self.root,
+            report_directory=private_reports,
+            dist_directory=candidate,
+            node_executable=node,
+        )
+        with (
+            patch(
+                "ontology_policy.publication.load_policy",
+                return_value=SimpleNamespace(identity="sha256:policy"),
+            ) as policy,
+            patch(
+                "ontology_policy.publication.load_owned_modules", return_value=[module]
+            ) as modules,
+            patch(
+                "ontology_policy.validation.required_authorities",
+                return_value=["iana-media-types"],
+            ),
+            patch(
+                "ontology_policy.publication.authority_identities",
+                return_value=(("iana-media-types", "sha256:auth"),),
+            ) as authorities,
+            patch("ontology_policy.publication.subprocess.run") as verifier,
+        ):
+            with self.assertRaisesRegex(PublicationRefusal, "No qualification receipt"):
+                check_repository_publication(**options)
+            verifier.assert_not_called()
+            receipt_path.write_text(json.dumps(self.receipt), encoding="utf-8")
+            verifier.return_value = SimpleNamespace(
+                returncode=1, stderr="missing full-ontology-build.json"
+            )
+            with self.assertRaisesRegex(
+                PublicationRefusal, "missing full-ontology-build.json"
+            ):
+                check_repository_publication(**options)
+            verifier.return_value = SimpleNamespace(returncode=0)
+            self.assertEqual(
+                check_repository_publication(**options).bound_artifacts,
+                tuple(self.active.values()),
+            )
+            policy.assert_called_with(self.root / "policy")
+            modules.assert_called_with(self.root / "policy")
+            authorities.assert_called_with(
+                self.root / "policy" / "authorities", ["iana-media-types"]
+            )
+            self.assertEqual(
+                verifier.call_args.args[0],
+                [
+                    str(node),
+                    str(self.root / "scripts/verifyFullOntologyBuild.js"),
+                    "--repository",
+                    str(self.root),
+                    "--output",
+                    str(candidate),
+                    "--reports",
+                    str(private_reports),
+                ],
+            )
 
 
 if __name__ == "__main__":

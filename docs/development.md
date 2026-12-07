@@ -191,6 +191,23 @@ The repository commands are:
 
 Checks do not build or fix files.
 CI builds with `build:verify` before the generated-output gate; missing required outputs fail.
+
+### Build a signed website candidate
+
+Use the independently provisioned and digest-pinned `@hadden-industries/static-site-build` installation with a controller-approved build request.
+Invoke its installed `cli.mjs` with the approved Node executable and the request JSON path.
+The request selects site `universal-ontology`, the full reviewed Git commit, the trusted signer, the publication contract, and `scripts/build/staticSiteRecipe.mjs` by its exact approved digest.
+Require product check `ontology-qualification` and choose a private candidate parent outside the checkout.
+
+The tooling profile pins `node`, `npm-cli`, the complete `npm-installation`, `python`, `python-installation`, `python-runtime`, and the separately approved `release-attestor`.
+Provide `npm-cli` at `bin/npm-cli.js` in the pinned npm installation.
+Provision the approved interpreter and hash-locked wheels in a dedicated `.venv` using `requirements.lock.txt` from the reviewed commit.
+Pin the complete virtual environment as `python-installation` and its base Python installation as `python-runtime`.
+The recipe checks the actual Python version and installed distributions against the captured inputs and installs npm dependencies in the signed source capture.
+
+The recipe writes the Vite website and both native receipts into separate attempt directories.
+It checks the SHACL qualification receipt and the full-ontology-build receipt against the actual candidate, then retains both exact JSON receipts in the private product evidence.
+Pass the sealed candidate to the publisher for independent admission under the registered policy.
 The small `scripts/runRepositoryJsonQuality.js` adapter owns only the bound repository root and these additive generated-output requirements.
 The supplier owns discovery, argument validation, checking and writes.
 Its repository session exposes `check()`; consume through `execution-terminal` and close the session in `finally`.

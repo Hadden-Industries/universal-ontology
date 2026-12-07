@@ -44,6 +44,7 @@ export function createContentAwareStaticCopyTargets({
   staticAssets,
   outputDirectory,
   command,
+  preserveUnchanged = true,
 }) {
   return staticAssets.map(({ sourcePath, outputPath }) => {
     const destination = resolveOutputPath(outputDirectory, outputPath);
@@ -58,7 +59,7 @@ export function createContentAwareStaticCopyTargets({
       transform: {
         encoding: "buffer",
         async handler(content) {
-          if (command !== "build") {
+          if (command !== "build" || !preserveUnchanged) {
             return content;
           }
 

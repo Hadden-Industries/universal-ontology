@@ -1,3 +1,4 @@
+import { readdir, realpath } from "node:fs/promises";
 import { relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -24,7 +25,19 @@ export async function createWebsiteConfig({
   sourceDirectory = resolve(repositoryDirectory, "src"),
   outputDirectory = resolve(repositoryDirectory, "dist"),
   headPartialPath = resolve(repositoryDirectory, "templates/head-icons.html"),
+  reportDirectory,
+  requireEmptyOutput = false,
+  onStaticAssets,
 }) {
+  if (
+    requireEmptyOutput &&
+    ((await realpath(outputDirectory)) !== resolve(outputDirectory) ||
+      (await readdir(outputDirectory)).length)
+  ) {
+    throw new Error(
+      "The release build requires an empty, unlinked output directory.",
+    );
+  }
   const inventory = await inventorySourceTree({ sourceDirectory });
   const staticAssets = [
     ...inventory.staticAssets,
@@ -45,6 +58,7 @@ export async function createWebsiteConfig({
     }
     reservedOutputPaths.add(outputPath);
   }
+  onStaticAssets?.(staticAssets);
   const input = Object.fromEntries(
     inventory.htmlEntries.map((htmlPath) => [
       pageName(sourceDirectory, htmlPath),
@@ -55,6 +69,7 @@ export async function createWebsiteConfig({
     staticAssets,
     outputDirectory,
     command,
+    preserveUnchanged: !requireEmptyOutput,
   });
 
   return {
@@ -90,12 +105,15 @@ export async function createWebsiteConfig({
                 repositoryDirectory,
                 sourceDirectory,
                 outputDirectory,
+                reportDirectory,
               }
             : undefined,
       }),
       ...viteStaticCopy({ targets: staticCopyTargets }),
       outputCollisionPlugin({ reservedOutputPaths }),
-      preserveUnchangedOutputPlugin({ outputDirectory }),
+      ...(!requireEmptyOutput
+        ? [preserveUnchangedOutputPlugin({ outputDirectory })]
+        : []),
     ],
   };
 }
