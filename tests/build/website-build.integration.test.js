@@ -24,17 +24,26 @@ jest.setTimeout(30_000);
 
 const execFileAsync = promisify(execFile);
 
-const RDF_XML = `<?xml version="1.0" encoding="utf-8"?>
+function ontologyDocument(moduleName, imports = "") {
+  return `<?xml version="1.0" encoding="utf-8"?>
 <rdf:RDF
-  xml:base="https://haddenindustries.com/ontology/universal/core/"
+  xml:base="https://haddenindustries.com/ontology/universal/${moduleName}/"
   xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
   xmlns:owl="http://www.w3.org/2002/07/owl#">
   <owl:Ontology rdf:about="">
-    <owl:versionIRI rdf:resource="https://haddenindustries.com/ontology/universal/core/20260101" />
-    <owl:imports rdf:resource="https://haddenindustries.com/ontology/universal/reference-data/20260101" />
+    <owl:versionIRI rdf:resource="https://haddenindustries.com/ontology/universal/${moduleName}/20260101" />
+    ${imports}
   </owl:Ontology>
 </rdf:RDF>
 `;
+}
+
+const RDF_XML = ontologyDocument(
+  "core",
+  `<owl:imports rdf:resource="https://haddenindustries.com/ontology/universal/reference-data/20260101" />
+    <owl:imports rdf:resource="https://example.org/ontology/universal/external/20260101" />
+    <!-- <owl:imports rdf:resource="https://haddenindustries.com/ontology/universal/comment/20260101" /> -->`,
+);
 
 async function put(root, relativePath, content = relativePath) {
   const path = join(root, ...relativePath.split("/"));
@@ -119,6 +128,11 @@ window.loadDeferredFeature = () => import("./DeferredFixtureFeature.js");
   await put(sourceDirectory, "external/source.url", "excluded");
   await put(sourceDirectory, "external/nested/source.url", "excluded");
   await put(sourceDirectory, "universal/core/20260101", RDF_XML);
+  await put(
+    sourceDirectory,
+    "universal/reference-data/20260101",
+    ontologyDocument("reference-data"),
+  );
   await put(
     root,
     "templates/head-icons.html",
@@ -207,12 +221,19 @@ test("a fresh recipe emits the website and its native receipt in separate attemp
     expect(paths.get("universal/core/20260101").references).toEqual([
       "universal/core/20260101.csv",
       "universal/core/20260101.jsonld",
-      "universal/core/latest",
-      "universal/core/latest-unstable",
+      "universal/reference-data/20260101",
     ]);
     expect(paths.get("universal/core/latest").references).toEqual([
+      "universal/core/20260101",
       "universal/core/latest.csv",
       "universal/core/latest.jsonld",
+      "universal/reference-data/20260101",
+    ]);
+    expect(paths.get("universal/core/latest-unstable").references).toEqual([
+      "universal/core/20260101",
+      "universal/core/latest-unstable.csv",
+      "universal/core/latest-unstable.jsonld",
+      "universal/reference-data/latest-unstable",
     ]);
     expect(paths.get("iso/example/20260714").references).toContain(
       "iso/example/20260714-full",
@@ -245,14 +266,32 @@ test("a fresh recipe emits the website and its native receipt in separate attemp
       ]),
     );
     missingRepresentation.delete("universal/core/20260101.jsonld");
-    expect(() =>
+    await expect(
       addOntologyReferences(
         missingRepresentation,
         [{ outputPath: "universal/core/20260101" }],
         { candidates: [] },
+        outputDirectory,
       ),
-    ).toThrow(
+    ).rejects.toThrow(
       "Missing routed ontology dependency: universal/core/20260101 -> universal/core/20260101.jsonld",
+    );
+    const missingImport = new Map(
+      declarations.map(({ path, references }) => [
+        path,
+        { references: new Set(references) },
+      ]),
+    );
+    missingImport.delete("universal/reference-data/20260101");
+    await expect(
+      addOntologyReferences(
+        missingImport,
+        [{ outputPath: "universal/core/20260101" }],
+        { candidates: [] },
+        outputDirectory,
+      ),
+    ).rejects.toThrow(
+      "Missing routed ontology dependency: universal/core/20260101 -> universal/reference-data/20260101",
     );
     expect(paths.has("sentinel.txt")).toBe(false);
     await expectMissing(outputDirectory, [

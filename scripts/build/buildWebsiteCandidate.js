@@ -14,8 +14,13 @@ import {
   findLockDifferences,
   readLockedDistributions,
 } from "../setUpDevelopmentEnvironment.js";
+import { parseRdfXmlToQuads } from "../rdfXmlToJsonLd.js";
 import { createWebsiteConfig } from "./createWebsiteConfig.js";
 import { selectOntologyAliasSources } from "./ontologyAliases.js";
+import {
+  DATED_ONTOLOGY_VERSION_PATTERN,
+  PUBLIC_ONTOLOGY_ROOT_IRI,
+} from "./ontologyPublication.js";
 import { resolveOutputPath } from "./sourceInventory.js";
 
 const execute = promisify(execFile);
@@ -198,7 +203,12 @@ async function addQueryReferences(outputDirectory, members) {
   }
 }
 
-export function addOntologyReferences(members, ontologySources, fullBuild) {
+export async function addOntologyReferences(
+  members,
+  ontologySources,
+  fullBuild,
+  outputDirectory,
+) {
   function reference(from, to) {
     if (!members.has(from) || !members.has(to))
       throw new Error(`Missing routed ontology dependency: ${from} -> ${to}.`);
@@ -210,10 +220,9 @@ export function addOntologyReferences(members, ontologySources, fullBuild) {
     reference(path, `${path}.csv`);
   }
   for (const { outputPath } of ontologySources) route(outputPath);
-  for (const [alias, { outputPath }] of selectOntologyAliasSources(
-    ontologySources,
-  )) {
-    reference(outputPath, alias);
+  const aliases = selectOntologyAliasSources(ontologySources);
+  for (const [alias, { outputPath }] of aliases) {
+    reference(alias, outputPath);
     route(alias);
   }
   for (const { outputPath, imports } of fullBuild.candidates) {
@@ -222,6 +231,37 @@ export function addOntologyReferences(members, ontologySources, fullBuild) {
       reference(outputPath, full);
       route(full);
       reference(full, `${full}.xmi`);
+    }
+  }
+  const ontologyRoot = new URL(PUBLIC_ONTOLOGY_ROOT_IRI);
+  const datedPaths = ontologySources
+    .map(({ outputPath }) => outputPath)
+    .filter((path) =>
+      DATED_ONTOLOGY_VERSION_PATTERN.test(posix.basename(path)),
+    );
+  for (const path of [...datedPaths, ...aliases.keys()]) {
+    const rdfXml = await readFile(resolveOutputPath(outputDirectory, path));
+    const quads = await parseRdfXmlToQuads({
+      rdfXml,
+      sourceName: path,
+      fallbackBaseIri: new URL(`${posix.dirname(path)}/`, ontologyRoot).href,
+    });
+    for (const { predicate, object } of quads) {
+      if (
+        predicate.value !== "http://www.w3.org/2002/07/owl#imports" ||
+        object.termType !== "NamedNode"
+      )
+        continue;
+      const target = new URL(object.value);
+      if (
+        target.origin !== ontologyRoot.origin ||
+        !target.pathname.startsWith(ontologyRoot.pathname)
+      )
+        continue;
+      const relativePath = decodeURIComponent(
+        target.pathname.slice(ontologyRoot.pathname.length),
+      ).replace(/\/$/u, "");
+      reference(path, relativePath);
     }
   }
 }
@@ -292,7 +332,12 @@ export async function buildWebsiteCandidate({
       "utf8",
     ),
   );
-  addOntologyReferences(members, inventory.ontologySources, fullBuild);
+  await addOntologyReferences(
+    members,
+    inventory.ontologySources,
+    fullBuild,
+    outputDirectory,
+  );
   await addWebsiteReferences(outputDirectory, members, config.base);
   await addQueryReferences(outputDirectory, members);
   return [...members].map(([path, member]) => ({
