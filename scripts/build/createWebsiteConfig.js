@@ -27,7 +27,7 @@ export async function createWebsiteConfig({
   headPartialPath = resolve(repositoryDirectory, "templates/head-icons.html"),
   reportDirectory,
   requireEmptyOutput = false,
-  onStaticAssets,
+  onSourceInventory,
 }) {
   if (
     requireEmptyOutput &&
@@ -58,7 +58,10 @@ export async function createWebsiteConfig({
     }
     reservedOutputPaths.add(outputPath);
   }
-  onStaticAssets?.(staticAssets);
+  onSourceInventory?.({
+    staticAssets,
+    ontologySources: inventory.ontologySources,
+  });
   const input = Object.fromEntries(
     inventory.htmlEntries.map((htmlPath) => [
       pageName(sourceDirectory, htmlPath),

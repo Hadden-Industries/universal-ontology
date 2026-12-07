@@ -1,10 +1,12 @@
+import { Buffer } from "node:buffer";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile, realpath, writeFile } from "node:fs/promises";
-import { extname, join } from "node:path";
+import { extname, join, posix } from "node:path";
 import process from "node:process";
 import { promisify } from "node:util";
 
+import { SaxesParser } from "@rubensworks/saxes";
 import { Config, Parser } from "html-validate";
 import { build } from "vite";
 
@@ -13,6 +15,7 @@ import {
   readLockedDistributions,
 } from "../setUpDevelopmentEnvironment.js";
 import { createWebsiteConfig } from "./createWebsiteConfig.js";
+import { selectOntologyAliasSources } from "./ontologyAliases.js";
 import { resolveOutputPath } from "./sourceInventory.js";
 
 const execute = promisify(execFile);
@@ -24,22 +27,62 @@ const publicMediaTypes = new Map([
   [".json", "application/json"],
   [".jsonld", "application/ld+json"],
   [".nq", "application/n-quads"],
-  [".owl", "application/rdf+xml"],
   [".rdf", "application/rdf+xml"],
-  [".rdfs", "application/rdf+xml"],
   [".ttl", "text/turtle; charset=utf-8"],
-  [".xmi", "application/xml"],
+  [".xmi", "application/vnd.xmi+xml"],
   [".xml", "application/xml"],
 ]);
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
-function servingType(path) {
-  const extension = extname(path);
+function ontologyXmlType(path, bytes) {
+  const parser = new SaxesParser({ xmlns: true });
+  let root;
+  parser.on("opentag", (tag) => {
+    root ??= tag;
+  });
+  parser.on("error", (error) => {
+    if (!root)
+      throw new Error(`Cannot determine XML root for ${path}.`, {
+        cause: error,
+      });
+  });
+  parser.write(Buffer.from(bytes).toString("utf8"));
+  if (!root) parser.close();
+  if (
+    root?.uri === "http://www.w3.org/2002/07/owl#" &&
+    root.local === "Ontology"
+  )
+    return "application/owl+xml";
+  if (
+    root?.uri === "http://www.w3.org/1999/02/22-rdf-syntax-ns#" &&
+    root.local === "RDF"
+  )
+    return "application/rdf+xml";
+  throw new Error(`Cannot determine RDF/XML versus OWL/XML for ${path}.`);
+}
+
+function servingType(path, bytes) {
+  if (path.toLowerCase().endsWith(".rdf.xml")) return "application/rdf+xml";
+  const extension = extname(path).toLowerCase();
+  if (extension === ".owl" || extension === ".rdfs")
+    return ontologyXmlType(path, bytes);
   if (!extension && /^(?:universal|iso|iso-iec)\//u.test(path))
     return "application/rdf+xml";
   const type = publicMediaTypes.get(extension);
   if (!type) throw new Error(`No ontology serving type registered for ${path}`);
   return type;
+}
+
+function contentDisposition(path) {
+  const name = posix.basename(path);
+  const ascii = name.replace(/[^ -~]|["\\%]/gu, "_");
+  const fallback = ascii.replace(/[._ ]/gu, "") ? ascii : "download";
+  const encoded = name.replace(/[^A-Za-z0-9!#$&+.^_`|~-]/gu, (character) =>
+    [...Buffer.from(character)]
+      .map((byte) => "%" + byte.toString(16).toUpperCase().padStart(2, "0"))
+      .join(""),
+  );
+  return `inline; filename="${fallback}"; filename*=UTF-8''${encoded}`;
 }
 
 function addMountedReference(edges, mount, path, value) {
@@ -133,6 +176,7 @@ async function addQueryReferences(outputDirectory, members) {
   const path = prefix + "catalog.json";
   const catalog = members.get(path);
   if (!catalog) throw new Error("Missing ontology query catalog.");
+  members.get("ontology.html").references.add(path);
   const catalogBytes = await readFile(resolveOutputPath(outputDirectory, path));
   const immutable = prefix + `catalogs/${catalog.sha256}.json`;
   const catalogCopy = members.get(immutable);
@@ -154,6 +198,34 @@ async function addQueryReferences(outputDirectory, members) {
   }
 }
 
+export function addOntologyReferences(members, ontologySources, fullBuild) {
+  function reference(from, to) {
+    if (!members.has(from) || !members.has(to))
+      throw new Error(`Missing routed ontology dependency: ${from} -> ${to}.`);
+    members.get(from).references.add(to);
+  }
+  function route(path) {
+    reference("ontology.html", path);
+    reference(path, `${path}.jsonld`);
+    reference(path, `${path}.csv`);
+  }
+  for (const { outputPath } of ontologySources) route(outputPath);
+  for (const [alias, { outputPath }] of selectOntologyAliasSources(
+    ontologySources,
+  )) {
+    reference(outputPath, alias);
+    route(alias);
+  }
+  for (const { outputPath, imports } of fullBuild.candidates) {
+    if (imports.length) {
+      const full = `${outputPath}-full`;
+      reference(outputPath, full);
+      route(full);
+      reference(full, `${full}.xmi`);
+    }
+  }
+}
+
 export async function buildWebsiteCandidate({
   repositoryDirectory,
   sourceDirectory,
@@ -161,7 +233,7 @@ export async function buildWebsiteCandidate({
   outputDirectory,
   reportDirectory,
 }) {
-  let staticAssets;
+  let inventory;
   const config = await createWebsiteConfig({
     command: "build",
     mode: "production",
@@ -171,8 +243,8 @@ export async function buildWebsiteCandidate({
     outputDirectory,
     reportDirectory,
     requireEmptyOutput: true,
-    onStaticAssets: (assets) => {
-      staticAssets = assets;
+    onSourceInventory: (source) => {
+      inventory = source;
     },
   });
   const written = await build({
@@ -186,10 +258,11 @@ export async function buildWebsiteCandidate({
       throw new Error(`Duplicate website candidate declaration for ${path}.`);
     members.set(path, {
       sha256: sha256(bytes),
+      contentType: servingType(path, bytes),
       references: new Set(references),
     });
   }
-  for (const { sourcePath, outputPath } of staticAssets) {
+  for (const { sourcePath, outputPath } of inventory.staticAssets) {
     declare(outputPath, await readFile(sourcePath));
   }
   for (const { output } of Array.isArray(written) ? written : [written]) {
@@ -209,14 +282,25 @@ export async function buildWebsiteCandidate({
   }
   if (!members.has("ontology.html"))
     throw new Error("Missing ontology website entry.");
+  const fullBuild = JSON.parse(
+    await readFile(
+      join(
+        reportDirectory ??
+          join(repositoryDirectory, ".sdlc/runtime/policy-reports"),
+        "full-ontology-build.json",
+      ),
+      "utf8",
+    ),
+  );
+  addOntologyReferences(members, inventory.ontologySources, fullBuild);
   await addWebsiteReferences(outputDirectory, members, config.base);
   await addQueryReferences(outputDirectory, members);
   return [...members].map(([path, member]) => ({
     path,
     sha256: member.sha256,
-    contentType: servingType(path),
+    contentType: member.contentType,
     contentEncoding: null,
-    contentDisposition: "inline",
+    contentDisposition: contentDisposition(path),
     cacheClass: path.endsWith(`/${member.sha256}${extname(path)}`)
       ? "immutable"
       : "revalidate",

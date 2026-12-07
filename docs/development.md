@@ -199,14 +199,21 @@ Invoke its installed `cli.mjs` with the approved Node executable and the request
 The request selects site `universal-ontology`, the full reviewed Git commit, the trusted signer, the publication contract, and `scripts/build/staticSiteRecipe.mjs` by its exact approved digest.
 Require product check `ontology-qualification` and choose a private candidate parent outside the checkout.
 
+Set `source.paths` to capture these tracked inputs from the selected commit.
+
+- Root toolchain and website configuration files `.node-version`, `.npmrc`, `.python-version`, `package.json`, `package-lock.json`, `requirements.lock.txt`, and `vite.config.mjs`.
+- Website, policy, scripts and dependency source trees `src`, `templates`, `policy`, `scripts`, `packages`, `patches`, and `vendor`.
+- Native import-resolution inputs `docs/import-closure/contract.v1.json` and the complete `core`, `extended`, `reference-data`, `iso-31073`, and `iso-iec11179-3` trees, including their local ontology catalogs.
+
 The tooling profile pins `node`, `npm-cli`, the complete `npm-installation`, `python`, `python-installation`, `python-runtime`, and the separately approved `release-attestor`.
 Provide `npm-cli` at `bin/npm-cli.js` in the pinned npm installation.
 Provision the approved interpreter and hash-locked wheels in a dedicated `.venv` using `requirements.lock.txt` from the reviewed commit.
 Pin the complete virtual environment as `python-installation` and its base Python installation as `python-runtime`.
-The recipe checks the actual Python version and installed distributions against the captured inputs and installs npm dependencies in the signed source capture.
+The recipe checks the exact Node and npm versions before installing npm dependencies in the signed source capture.
+It checks the actual Python version and installed distributions against the captured inputs before qualification.
 
 The recipe writes the Vite website and both native receipts into separate attempt directories.
-It checks the SHACL qualification receipt and the full-ontology-build receipt against the actual candidate, then retains both exact JSON receipts in the private product evidence.
+It checks the SHACL qualification receipt and the full-ontology-build receipt against the actual candidate, then retains both exact JSON receipts, the referenced SHACL report, and its Turtle results graph in the private product evidence.
 Pass the sealed candidate to the publisher for independent admission under the registered policy.
 The small `scripts/runRepositoryJsonQuality.js` adapter owns only the bound repository root and these additive generated-output requirements.
 The supplier owns discovery, argument validation, checking and writes.

@@ -16,6 +16,9 @@ import { promisify } from "node:util";
 import { jest } from "@jest/globals";
 import { FileSystemConfigLoader, HtmlValidate } from "html-validate";
 
+import { addOntologyReferences } from "../../scripts/build/buildWebsiteCandidate.js";
+import { readNativeQualificationEvidence } from "../../scripts/build/staticSiteRecipe.mjs";
+
 // Each case launches one or two complete Vite builds in fresh Node processes.
 jest.setTimeout(30_000);
 
@@ -143,6 +146,20 @@ async function runViteBuild(fixture, failure, reportDirectory) {
   );
 }
 
+async function addFullOntologyFixture(sourceDirectory) {
+  const document = (date, imports = "") =>
+    `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:owl="http://www.w3.org/2002/07/owl#"><owl:Ontology rdf:about="https://haddenindustries.com/ontology/iso/example/"><owl:versionIRI rdf:resource="https://haddenindustries.com/ontology/iso/example/${date}"/>${imports}</owl:Ontology></rdf:RDF>`;
+  await put(sourceDirectory, "iso/example/20260713", document("20260713"));
+  await put(
+    sourceDirectory,
+    "iso/example/20260714",
+    document(
+      "20260714",
+      '<owl:imports rdf:resource="https://haddenindustries.com/ontology/iso/example/20260713"/>',
+    ),
+  );
+}
+
 test("a fresh recipe emits the website and its native receipt in separate attempt directories", async () => {
   const fixture = await createWebsiteFixture();
   const attempt = await mkdtemp(join(tmpdir(), "uo-vite-candidate-"));
@@ -150,6 +167,14 @@ test("a fresh recipe emits the website and its native receipt in separate attemp
     const outputDirectory = join(attempt, "dist");
     const reportDirectory = join(attempt, "private", "reports");
     await mkdir(outputDirectory);
+    await addFullOntologyFixture(fixture.sourceDirectory);
+    await put(
+      fixture.sourceDirectory,
+      "external/personasonto.owl",
+      '<ontology:Ontology xmlns:ontology="http://www.w3.org/2002/07/owl#"/>',
+    );
+    await put(fixture.sourceDirectory, "external/personas.rdf.xml", RDF_XML);
+    await put(fixture.sourceDirectory, "external/persönas'onto.rdfs", RDF_XML);
     await put(
       fixture.root,
       ".sdlc/runtime/policy-reports/full-ontology-build.json",
@@ -165,7 +190,13 @@ test("a fresh recipe emits the website and its native receipt in separate attemp
       declarations.map(({ path, ...data }) => [path, data]),
     );
     expect(paths.get("ontology.html").references).toEqual(
-      expect.arrayContaining(["ontology.css", "ontology.js"]),
+      expect.arrayContaining([
+        "ontology.css",
+        "ontology.js",
+        "query/v1/catalog.json",
+        "universal/core/20260101",
+        "iso/example/20260714-full",
+      ]),
     );
     expect(paths.get("ontology.js").references).toContain(
       "DeferredFixtureFeature.js",
@@ -173,6 +204,56 @@ test("a fresh recipe emits the website and its native receipt in separate attemp
     expect(paths.has("projection/field-property-history.v1.json")).toBe(true);
     expect(paths.has("external/kept.rdf")).toBe(true);
     expect(paths.has("universal/core/latest.jsonld")).toBe(true);
+    expect(paths.get("universal/core/20260101").references).toEqual([
+      "universal/core/20260101.csv",
+      "universal/core/20260101.jsonld",
+      "universal/core/latest",
+      "universal/core/latest-unstable",
+    ]);
+    expect(paths.get("universal/core/latest").references).toEqual([
+      "universal/core/latest.csv",
+      "universal/core/latest.jsonld",
+    ]);
+    expect(paths.get("iso/example/20260714").references).toContain(
+      "iso/example/20260714-full",
+    );
+    expect(paths.get("iso/example/20260714-full").references).toEqual([
+      "iso/example/20260714-full.csv",
+      "iso/example/20260714-full.jsonld",
+      "iso/example/20260714-full.xmi",
+    ]);
+    expect(paths.get("iso/example/20260714-full.xmi").contentType).toBe(
+      "application/vnd.xmi+xml",
+    );
+    expect(paths.get("external/personasonto.owl")).toMatchObject({
+      contentType: "application/owl+xml",
+      contentDisposition:
+        "inline; filename=\"personasonto.owl\"; filename*=UTF-8''personasonto.owl",
+    });
+    expect(paths.get("external/personas.rdf.xml").contentType).toBe(
+      "application/rdf+xml",
+    );
+    expect(paths.get("external/persönas'onto.rdfs")).toMatchObject({
+      contentType: "application/rdf+xml",
+      contentDisposition:
+        "inline; filename=\"pers_nas'onto.rdfs\"; filename*=UTF-8''pers%C3%B6nas%27onto.rdfs",
+    });
+    const missingRepresentation = new Map(
+      declarations.map(({ path, references }) => [
+        path,
+        { references: new Set(references) },
+      ]),
+    );
+    missingRepresentation.delete("universal/core/20260101.jsonld");
+    expect(() =>
+      addOntologyReferences(
+        missingRepresentation,
+        [{ outputPath: "universal/core/20260101" }],
+        { candidates: [] },
+      ),
+    ).toThrow(
+      "Missing routed ontology dependency: universal/core/20260101 -> universal/core/20260101.jsonld",
+    );
     expect(paths.has("sentinel.txt")).toBe(false);
     await expectMissing(outputDirectory, [
       "sentinel.txt",
@@ -201,24 +282,53 @@ test("a fresh recipe emits the website and its native receipt in separate attemp
   }
 });
 
+test("private native evidence retains the exact report and graph named by the receipt", async () => {
+  const root = await mkdtemp(join(tmpdir(), "uo-native-product-evidence-"));
+  const issuedAt = "20261207T104803Z";
+  const run = `${issuedAt}-latest-active`;
+  const report = `${run}/report.json`;
+  const graph = `${run}/results.ttl`;
+  const qualification = `${JSON.stringify({ issuedAt, purpose: "latest-active", report })}\n`;
+  const full = '{ "validation": true }\n';
+  const reportText = '{ "scope": "active" }\r\n';
+  const graphText = "# Résultats\n";
+  try {
+    await put(root, "qualification-receipt.json", qualification);
+    await put(root, "full-ontology-build.json", full);
+    await put(root, report, reportText);
+    await put(root, graph, graphText);
+    await expect(readNativeQualificationEvidence(root)).resolves.toEqual({
+      receipts: {
+        "qualification-receipt.json": qualification,
+        "full-ontology-build.json": full,
+      },
+      reports: { [report]: reportText, [graph]: graphText },
+    });
+    await rm(join(root, graph));
+    await expect(readNativeQualificationEvidence(root)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    await put(
+      root,
+      "qualification-receipt.json",
+      JSON.stringify({
+        issuedAt,
+        purpose: "latest-active",
+        report: "../report.json",
+      }),
+    );
+    await expect(readNativeQualificationEvidence(root)).rejects.toThrow(
+      "invalid report locator",
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("a failing Vite output hook cannot seal a receipt even when full files already exist", async () => {
   const fixture = await createWebsiteFixture();
   try {
-    const document = (date, imports = "") =>
-      `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:owl="http://www.w3.org/2002/07/owl#"><owl:Ontology rdf:about="https://haddenindustries.com/ontology/iso/example/"><owl:versionIRI rdf:resource="https://haddenindustries.com/ontology/iso/example/${date}"/>${imports}</owl:Ontology></rdf:RDF>`;
-    await put(
-      fixture.sourceDirectory,
-      "iso/example/20260713",
-      document("20260713"),
-    );
-    await put(
-      fixture.sourceDirectory,
-      "iso/example/20260714",
-      document(
-        "20260714",
-        '<owl:imports rdf:resource="https://haddenindustries.com/ontology/iso/example/20260713"/>',
-      ),
-    );
+    await addFullOntologyFixture(fixture.sourceDirectory);
     await runViteBuild(fixture);
     const receipt = join(
       fixture.root,

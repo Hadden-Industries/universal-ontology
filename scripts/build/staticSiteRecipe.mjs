@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, resolve } from "node:path";
 import process from "node:process";
 import { promisify } from "node:util";
 
@@ -10,6 +10,32 @@ const nativeReceipts = [
   "qualification-receipt.json",
   "full-ontology-build.json",
 ];
+
+export async function readNativeQualificationEvidence(reportDirectory) {
+  const receipts = {};
+  for (const name of nativeReceipts)
+    receipts[name] = await readFile(join(reportDirectory, name), "utf8");
+  const { issuedAt, purpose, report } = JSON.parse(
+    receipts["qualification-receipt.json"],
+  );
+  if (
+    !/^\d{8}T\d{6}Z$/u.test(issuedAt) ||
+    purpose !== "latest-active" ||
+    report !== `${issuedAt}-${purpose}/report.json`
+  ) {
+    throw new Error(
+      "The native qualification receipt has an invalid report locator.",
+    );
+  }
+  const graph = posix.join(posix.dirname(report), "results.ttl");
+  return {
+    receipts,
+    reports: {
+      [report]: await readFile(join(reportDirectory, report), "utf8"),
+      [graph]: await readFile(join(reportDirectory, graph), "utf8"),
+    },
+  };
+}
 
 function pinnedPath(profile, id, kind = "file") {
   const tool = profile.inputs.find((entry) => entry.id === id);
@@ -111,6 +137,19 @@ export function createDriver(request, tools) {
       const globalConfig = join(job.privateRoot, "empty-global.npmrc");
       await writeFile(userConfig, "", { flag: "wx" });
       await writeFile(globalConfig, "", { flag: "wx" });
+      const npmConfiguration = [
+        "--userconfig",
+        userConfig,
+        "--globalconfig",
+        globalConfig,
+        "--cache",
+        join(job.privateRoot, "npm-cache"),
+      ];
+      await runNode(job, "Checking exact ontology website tool versions", [
+        join(job.sourceRoot, "scripts/build/checkWebsiteToolchain.js"),
+        npm,
+        ...npmConfiguration,
+      ]);
       await runNode(job, "Installing locked ontology website dependencies", [
         npm,
         "ci",
@@ -119,12 +158,7 @@ export function createDriver(request, tools) {
         "--engine-strict",
         "--no-audit",
         "--no-fund",
-        "--userconfig",
-        userConfig,
-        "--globalconfig",
-        globalConfig,
-        "--cache",
-        join(job.privateRoot, "npm-cache"),
+        ...npmConfiguration,
       ]);
       const compileRequest = join(
         job.privateRoot,
@@ -184,9 +218,7 @@ export function createDriver(request, tools) {
           node,
         ]),
       );
-      const receipts = {};
-      for (const name of nativeReceipts)
-        receipts[name] = await readFile(join(reports, name), "utf8");
+      const nativeEvidence = await readNativeQualificationEvidence(reports);
       const receiptPath = join(job.privateRoot, "ontology-qualification.json");
       await writeFile(
         receiptPath,
@@ -195,7 +227,7 @@ export function createDriver(request, tools) {
           sourceCommit: job.source.commit,
           releaseManifestSha256: job.manifestSha256,
           verdict,
-          receipts,
+          ...nativeEvidence,
         }) + "\n",
         { flag: "wx" },
       );

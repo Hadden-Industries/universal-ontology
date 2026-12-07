@@ -54,7 +54,7 @@ async function createUnstableAlias(stableBytes, outputPath) {
   return Buffer.from(rewritten, "utf8");
 }
 
-export async function generateOntologyAliases({ ontologySources }) {
+export function selectOntologyAliasSources(ontologySources) {
   const candidatesByDirectory = new Map();
 
   for (const source of ontologySources) {
@@ -79,18 +79,31 @@ export async function generateOntologyAliases({ ontologySources }) {
         left < right ? -1 : left > right ? 1 : 0,
       );
     const selected = candidates.at(-1);
-    const stablePath = posix.join(directory, "latest");
-    const stableBytes = await readFile(selected.sourcePath);
-    aliases.set(stablePath, stableBytes);
+    aliases.set(posix.join(directory, "latest"), selected);
 
     if (directory === "universal" || directory.startsWith("universal/")) {
-      const unstablePath = posix.join(directory, "latest-unstable");
-      aliases.set(
-        unstablePath,
-        await createUnstableAlias(stableBytes, unstablePath),
-      );
+      aliases.set(posix.join(directory, "latest-unstable"), selected);
     }
   }
 
+  return aliases;
+}
+
+export async function generateOntologyAliases({ ontologySources }) {
+  const aliases = new Map();
+  const sourceBytes = new Map();
+  for (const [path, { sourcePath }] of selectOntologyAliasSources(
+    ontologySources,
+  )) {
+    if (!sourceBytes.has(sourcePath))
+      sourceBytes.set(sourcePath, await readFile(sourcePath));
+    const bytes = sourceBytes.get(sourcePath);
+    aliases.set(
+      path,
+      posix.basename(path) === "latest-unstable"
+        ? await createUnstableAlias(bytes, path)
+        : bytes,
+    );
+  }
   return aliases;
 }
