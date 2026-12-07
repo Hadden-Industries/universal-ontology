@@ -1,10 +1,16 @@
+import hashlib
+import json
+import subprocess
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 SCRIPTS_DIRECTORY = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIRECTORY))
 
+import _s3_publication_readback as readback  # noqa: E402
 import upload_to_s3  # noqa: E402
 
 
@@ -14,6 +20,8 @@ class UploadToS3CommandTests(unittest.TestCase):
         self.local_directory = Path("C:/example/universal-ontology/dist")
         self.expected_command = [
             sys.executable,
+            "-B",
+            "-E",
             str(self.upload_script),
             str(self.local_directory),
             "--region",
@@ -24,8 +32,11 @@ class UploadToS3CommandTests(unittest.TestCase):
             "ontology",
             "--exclude",
             "external/*.url",
-            "--invalidate-cloudfront",
             "--delete",
+            "--json",
+            "--invalidate-cloudfront",
+            "--cloudfront-distribution-id",
+            "E5R9EPFOCX1JR",
         ]
 
     def test_default_upload_uses_the_helper_default_comparison_mode(self):
@@ -52,6 +63,7 @@ class UploadToS3CommandTests(unittest.TestCase):
     def test_force_flag_is_opt_in(self):
         self.assertFalse(upload_to_s3.parse_args([]).force)
         self.assertTrue(upload_to_s3.parse_args(["--force"]).force)
+        self.assertTrue(upload_to_s3.parse_args(["--dry-run"]).dry_run)
 
     def test_helper_runs_under_its_own_repository_venv_when_present(self):
         """awscrt lives in the amazon-aws venv, not in this repository's hash-locked environment."""
@@ -81,7 +93,6 @@ class UploadToS3CommandTests(unittest.TestCase):
 
     def test_helper_is_found_beside_the_main_repository_from_a_linked_worktree(self):
         """A linked worktree elsewhere on disk still resolves the helper beside the main checkout."""
-        import subprocess
         import tempfile
 
         with tempfile.TemporaryDirectory() as temporary:
@@ -89,71 +100,24 @@ class UploadToS3CommandTests(unittest.TestCase):
             # names such as RUNNER~1; expectations must use the same canonical form.
             root = Path(temporary).resolve()
             main_repository = root / "main-checkout" / "universal-ontology"
-            main_repository.mkdir(parents=True)
-            subprocess.run(
-                ["git", "init", "-q", "--initial-branch=main", str(main_repository)],
-                check=True,
-            )
-            subprocess.run(
-                [
-                    "git",
-                    "-C",
-                    str(main_repository),
-                    "-c",
-                    "user.name=t",
-                    "-c",
-                    "user.email=t@example.invalid",
-                    "-c",
-                    "commit.gpgsign=false",
-                    "commit",
-                    "-q",
-                    "--allow-empty",
-                    "-m",
-                    "root",
-                ],
-                check=True,
-            )
             helper = (
                 root / "main-checkout" / "amazon-aws" / "scripts" / "upload_to_s3.py"
             )
             helper.parent.mkdir(parents=True)
             helper.write_text("", encoding="utf-8")
             worktree = root / "worktrees" / "feature"
-            subprocess.run(
-                [
-                    "git",
-                    "-C",
-                    str(main_repository),
-                    "worktree",
-                    "add",
-                    "-q",
-                    "--detach",
-                    str(worktree),
-                ],
-                check=True,
+            common = subprocess.CompletedProcess(
+                [], 0, stdout=f"{main_repository / '.git'}\n"
             )
-            self.assertEqual(upload_to_s3.locate_helper_script(worktree), helper)
-            # Beside the checkout itself still wins when present.
-            sibling = root / "worktrees" / "amazon-aws" / "scripts" / "upload_to_s3.py"
-            sibling.parent.mkdir(parents=True)
-            sibling.write_text("", encoding="utf-8")
-            self.assertEqual(upload_to_s3.locate_helper_script(worktree), sibling)
-            subprocess.run(
-                [
-                    "git",
-                    "-C",
-                    str(main_repository),
-                    "worktree",
-                    "remove",
-                    "--force",
-                    str(worktree),
-                ],
-                check=True,
-            )
-
-
-if __name__ == "__main__":
-    unittest.main()
+            with mock.patch.object(upload_to_s3.subprocess, "run", return_value=common):
+                self.assertEqual(upload_to_s3.locate_helper_script(worktree), helper)
+                # Beside the checkout itself still wins when present.
+                sibling = (
+                    root / "worktrees" / "amazon-aws" / "scripts" / "upload_to_s3.py"
+                )
+                sibling.parent.mkdir(parents=True)
+                sibling.write_text("", encoding="utf-8")
+                self.assertEqual(upload_to_s3.locate_helper_script(worktree), sibling)
 
 
 class PublicationGateIntegrationTests(unittest.TestCase):
@@ -161,7 +125,6 @@ class PublicationGateIntegrationTests(unittest.TestCase):
 
     def test_main_refuses_to_upload_when_the_gate_refuses(self):
         import tempfile
-        from unittest import mock
 
         from ontology_policy.publication import PublicationRefusal
 
@@ -185,7 +148,6 @@ class PublicationGateIntegrationTests(unittest.TestCase):
 
     def test_main_runs_the_helper_only_after_the_gate_passes(self):
         import tempfile
-        from unittest import mock
 
         from ontology_policy.publication import GateVerdict
 
@@ -196,34 +158,80 @@ class PublicationGateIntegrationTests(unittest.TestCase):
             verdict = GateVerdict(
                 "latest-active", ("src/universal/core/20260714",), "sha256:policy"
             )
+
+            def invoke(command, **_options):
+                dry_run = "--dry-run" in command
+                return subprocess.CompletedProcess(
+                    command,
+                    0,
+                    stdout=json.dumps(
+                        {
+                            "schema_version": 1,
+                            "destination": upload_to_s3.TARGET,
+                            "dry_run": dry_run,
+                            "status": "success",
+                            "result": {
+                                "transfers": [
+                                    {
+                                        "key": "ontology/asset",
+                                        "action": "skipped" if dry_run else "uploaded",
+                                    }
+                                ],
+                                "deletions": [],
+                                "cloudfront": {
+                                    "requested": True,
+                                    "status": "not_required",
+                                },
+                            },
+                        }
+                    ),
+                )
+
             with (
                 mock.patch.object(
                     upload_to_s3, "check_repository_publication", return_value=verdict
                 ),
-                mock.patch.object(upload_to_s3.subprocess, "run") as run,
+                mock.patch.object(
+                    upload_to_s3.subprocess, "run", side_effect=invoke
+                ) as run,
                 mock.patch.object(upload_to_s3, "HELPER_SCRIPT_PATH", helper),
+                mock.patch.object(upload_to_s3, "snapshot_helper", return_value=helper),
+                mock.patch.object(upload_to_s3, "run_readback") as verify,
                 mock.patch.object(
                     upload_to_s3,
                     "prepare_publication_candidate",
                     return_value=(
                         Path(temporary) / "candidate",
                         Path(temporary) / "candidate/dist",
-                        {},
+                        {"asset": "digest", "external/reference.url": "excluded"},
                     ),
                 ),
                 mock.patch.object(upload_to_s3.shutil, "rmtree"),
-                mock.patch.object(upload_to_s3, "_tree_identity", return_value={}),
+                mock.patch.object(
+                    upload_to_s3,
+                    "_tree_identity",
+                    return_value={
+                        "asset": "digest",
+                        "external/reference.url": "excluded",
+                    },
+                ),
             ):
-                upload_to_s3.main([])
+                upload_to_s3.main(["--force"])
                 run.assert_called_once()
-                self.assertEqual(run.call_args.args[0][1], str(helper))
-                self.assertEqual(
-                    run.call_args.args[0][2], str(Path(temporary) / "candidate/dist")
+                first = run.call_args.args[0]
+                self.assertEqual(first[3], str(helper))
+                self.assertEqual(first[4], str(Path(temporary) / "candidate/dist"))
+                self.assertIn("force", first)
+                self.assertNotIn("--dry-run", first)
+                verify.assert_called_once_with(
+                    helper.with_name(upload_to_s3.READBACK_SCRIPT),
+                    Path(temporary) / "candidate/dist",
+                    sys.executable,
+                    {"ontology/asset"},
                 )
 
     def test_snapshot_rejects_live_mutation_without_uploading(self):
         import tempfile
-        from unittest import mock
 
         from ontology_policy.publication import PublicationRefusal
 
@@ -234,8 +242,8 @@ class PublicationGateIntegrationTests(unittest.TestCase):
             (live / "asset").write_text("original", encoding="utf-8")
             real_copy = upload_to_s3.shutil.copytree
 
-            def mutate(source, destination):
-                real_copy(source, destination)
+            def mutate(source, destination, **options):
+                real_copy(source, destination, **options)
                 (live / "asset").write_text("changed", encoding="utf-8")
 
             with (
@@ -253,12 +261,8 @@ class RealPublicationAdmissionTests(unittest.TestCase):
     def test_actual_upload_boundary_checks_full_outputs_and_uses_a_separate_snapshot(
         self,
     ):
-        import hashlib
-        import json
         import shutil
-        import subprocess
         import tempfile
-        from unittest import mock
 
         from ontology_policy import publication
         from ontology_policy.validation import required_authorities
@@ -346,7 +350,30 @@ class RealPublicationAdmissionTests(unittest.TestCase):
             helper = root / "mock-helper.py"
             observation = root / "upload-observed.json"
             helper.write_text(
-                "import json,sys\nfrom pathlib import Path\nr=Path(__file__).parent\ncandidate=Path(sys.argv[1])\n(r/'dist/sentinel').write_text('live changed',encoding='utf-8')\n(r/'upload-observed.json').write_text(json.dumps({'candidate':str(candidate),'sentinel':(candidate/'sentinel').read_text(encoding='utf-8'),'args':sys.argv[2:]}),encoding='utf-8')\n",
+                """import json, sys
+from pathlib import Path
+r = Path(__file__).parent
+candidate = Path(sys.argv[1])
+dry = "--dry-run" in sys.argv
+if not dry:
+    (r / "dist/sentinel").write_text("live changed", encoding="utf-8")
+    (r / "upload-observed.json").write_text(json.dumps({
+        "candidate": str(candidate), "sentinel": (candidate / "sentinel").read_text(),
+        "args": sys.argv[2:],
+    }), encoding="utf-8")
+keys = ["ontology/" + path.relative_to(candidate).as_posix()
+        for path in candidate.rglob("*") if path.is_file()]
+print(json.dumps({
+    "schema_version": 1, "dry_run": dry, "status": "success",
+    "destination": {"bucket": "haddenindustries-com-static-assets",
+                    "prefix": "ontology", "uri": "s3://haddenindustries-com-static-assets/ontology"},
+    "result": {
+        "transfers": [{"key": key, "action": "skipped" if dry else "uploaded"} for key in keys],
+        "deletions": [],
+        "cloudfront": {"requested": True, "status": "not_required"},
+    },
+}))
+""",
                 encoding="utf-8",
             )
             full = root / "dist/universal/core/20260912-full.jsonld"
@@ -357,6 +384,8 @@ class RealPublicationAdmissionTests(unittest.TestCase):
             with (
                 mock.patch.object(upload_to_s3, "SCRIPT_DIRECTORY", root / "scripts"),
                 mock.patch.object(upload_to_s3, "HELPER_SCRIPT_PATH", helper),
+                mock.patch.object(upload_to_s3, "snapshot_helper", return_value=helper),
+                mock.patch.object(upload_to_s3, "run_readback"),
             ):
                 for force in (False, True):
                     arguments = ["--force"] if force else []
@@ -397,3 +426,98 @@ class RealPublicationAdmissionTests(unittest.TestCase):
                                     forbidden.unlink()
                                 else:
                                     manifest.write_bytes(original_manifest)
+
+
+class SupplierAndReadbackTests(unittest.TestCase):
+    def test_sharing_violation_marks_only_the_supplier_input_unavailable(self):
+        path = mock.Mock(spec=Path)
+        path.resolve.return_value = path
+        path.is_file.return_value = True
+        path.open.side_effect = PermissionError("locked supplier input")
+        self.assertEqual(upload_to_s3._read_helper_file(path, 100), b"")
+
+    def test_digest_verified_export_does_not_need_git_objects(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            checkout = root / "supplier"
+            inputs = {}
+            for name in upload_to_s3.HELPER_INPUTS:
+                body = f"assessed bytes for {name}\n".encode()
+                path = checkout / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(body.replace(b"\n", b"\r\n"))
+                inputs[name] = (hashlib.sha256(body).hexdigest(), 100)
+            with (
+                mock.patch.object(upload_to_s3, "HELPER_INPUTS", inputs),
+                mock.patch.object(upload_to_s3, "_pinned_helper_inputs") as git,
+            ):
+                helper = upload_to_s3.snapshot_helper(
+                    checkout / "scripts/upload_to_s3.py", root / "snapshot"
+                )
+            git.assert_not_called()
+            self.assertEqual(
+                helper.read_bytes(), (checkout / "scripts/upload_to_s3.py").read_bytes()
+            )
+
+    def test_readback_detects_wrong_headers_and_late_inventory_change(self):
+        import fnmatch
+        import tempfile
+
+        target = SimpleNamespace(
+            prefix_with_slash="ontology/", key_for=lambda name: f"ontology/{name}"
+        )
+        supplier = SimpleNamespace(
+            get_content_type=lambda *_args, **_kwargs: "application/ld+json",
+            get_content_disposition=lambda _path: "inline",
+            calculate_crc64nvme=lambda _path: "checksum",
+            is_excluded=lambda name, _basename, patterns: fnmatch.fnmatch(
+                name, patterns[0]
+            ),
+        )
+        item = {
+            "Key": "ontology/output.jsonld",
+            "ETag": '"etag"',
+            "LastModified": "2019-11-05T23:11:50.000Z",
+            "Size": 2,
+        }
+        protected = {"Key": "ontology/external/example.url"}
+        headers = {
+            "ETag": item["ETag"],
+            "ContentLength": 2,
+            "LastModified": "Tue, 05 Nov 2019 23:11:50 GMT",
+            "ChecksumCRC64NVME": "checksum",
+            "ContentType": "application/ld+json",
+            "ContentDisposition": "inline",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            (source / "output.jsonld").write_bytes(b"{}")
+            for error, suffix, result in (
+                ("serving headers", {"ContentEncoding": "gzip"}, [item, protected]),
+                (
+                    "changed during readback",
+                    {},
+                    [item, protected, {**item, "Key": "ontology/extra"}],
+                ),
+            ):
+                with (
+                    mock.patch.object(
+                        readback,
+                        "_aws_json",
+                        side_effect=[
+                            {"Contents": [item, protected]},
+                            {**headers, **suffix},
+                            {"Contents": result},
+                        ],
+                    ),
+                    self.assertRaisesRegex(ValueError, error),
+                ):
+                    readback.verify_mirror(
+                        source, ["output.jsonld"], target, "external/*.url", supplier
+                    )
+
+
+if __name__ == "__main__":
+    unittest.main()
