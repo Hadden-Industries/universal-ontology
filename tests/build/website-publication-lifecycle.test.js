@@ -140,6 +140,9 @@ async function hooks(config, name, ctx, ...args) {
     await (plugin[name].handler ?? plugin[name]).call(ctx, ...args);
 }
 async function start(config, ctx) {
+  // Rolldown resolves options before a build exists; an options refusal never
+  // receives that contender's buildEnd or closeBundle callbacks.
+  await hooks(config, "options", ctx, {});
   try {
     await hooks(config, "buildStart", ctx);
   } catch (error) {
@@ -348,3 +351,122 @@ test("the real Vite child retains this invocation's receipt in HTML and releases
     await rm(root, { recursive: true, force: true });
   }
 }, 25000);
+
+test("the actual same builder/environment refuses a contender before lifecycle hooks without disturbing its writer", async () => {
+  const { root, settings } = await fixture();
+  const runner = join(root, "overlap-build.mjs");
+  await writeFile(
+    runner,
+    `import {createBuilder} from ${JSON.stringify(import.meta.resolve("vite"))};\n` +
+      `import {createWebsiteConfig} from ${JSON.stringify(new URL("../../scripts/build/createWebsiteConfig.js", import.meta.url).href)};\n` +
+      'import {readFile,readdir,writeFile} from "node:fs/promises";\n' +
+      `const settings=${JSON.stringify(settings)};\n` +
+      `const resultPath=${JSON.stringify(join(root, "overlap-result.json"))};\n` +
+      `
+const config=await createWebsiteConfig(settings);
+let entered, unblock;
+const ready=new Promise(resolve=>{entered=resolve;});
+const gate=new Promise(resolve=>{unblock=resolve;});
+const trace={options:0,buildStarts:0,buildEnds:0,buildEndErrors:0,closes:0};
+const environments=new Set();
+config.plugins.push({name:"fixture-native-overlap-probe",
+  options(){trace.options++;environments.add(this.environment);},
+  buildStart:{order:"post",sequential:true,async handler(){trace.buildStarts++;if(trace.buildStarts===1){entered();await gate;}}},
+  buildEnd(error){trace.buildEnds++;if(error)trace.buildEndErrors++;},
+  closeBundle(){trace.closes++;}
+});
+const builder=await createBuilder({...config,configFile:false,logLevel:"silent"});
+const first=builder.build(builder.environments.client);
+first.catch(()=>{});
+await Promise.race([ready,first.then(()=>{throw Error("writer finished before barrier");})]);
+let second;
+try { [second]=await Promise.allSettled([builder.build(builder.environments.client)]); }
+finally { unblock(); }
+const [owner]=await Promise.allSettled([first]);
+const initialTrace={...trace};
+const [retryAfterClose]=await Promise.allSettled([builder.build(builder.environments.client)]);
+let receipt;
+try{receipt=JSON.parse(await readFile(settings.repositoryDirectory+"/.sdlc/runtime/policy-reports/full-ontology-build.json","utf8"));}
+catch(error){if(error.code!=="ENOENT")throw error;}
+const controls=await readdir(settings.repositoryDirectory+"/.sdlc/runtime/ontology-query-publications");
+const reports=await readdir(settings.repositoryDirectory+"/.sdlc/runtime/policy-reports");
+const html=await readFile(settings.outputDirectory+"/ontology.html","utf8");
+const bindings=JSON.parse(html.match(/<script id="ontology-xmi-exports" type="application\\/json">\\s*([^<]+)<\\/script>/u)[1]);
+await writeFile(resultPath,JSON.stringify({ownerStatus:owner.status,contenderStatus:second.status,retryAfterClose:retryAfterClose.status,
+ contenderMessage:second.reason?.message,environmentCount:environments.size,trace:initialTrace,
+ receiptOutputs:receipt?.outputs.length,active:controls.filter(name=>name.endsWith(".active")).length,
+ fullLocks:reports.filter(name=>name.endsWith(".lock")).length,xmiExports:bindings.exports.length}));
+`,
+  );
+  try {
+    await promisify(execFile)(process.execPath, [runner], {
+      cwd: root,
+      timeout: 25000,
+      windowsHide: true,
+    });
+    const result = JSON.parse(
+      await readFile(join(root, "overlap-result.json"), "utf8"),
+    );
+    expect(result.ownerStatus).toBe("fulfilled");
+    expect(result.contenderStatus).toBe("rejected");
+    expect(result.retryAfterClose).toBe("fulfilled");
+    expect(result.environmentCount).toBe(1);
+    expect(result.trace).toMatchObject({
+      options: 2,
+      buildStarts: 1,
+      buildEnds: 1,
+      buildEndErrors: 0,
+      closes: 1,
+    });
+    expect(result.receiptOutputs).toBe(4);
+    expect(result.xmiExports).toBe(1);
+    expect(result.active).toBe(0);
+    expect(result.fullLocks).toBe(0);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30000);
+
+test("an interrupted native options reservation fails closed without durable custody and a fresh builder can recover", async () => {
+  const { root, settings } = await fixture();
+  const runner = join(root, "interrupted-options.mjs");
+  await writeFile(
+    runner,
+    `import {createBuilder} from ${JSON.stringify(import.meta.resolve("vite"))};\n` +
+      `import {createWebsiteConfig} from ${JSON.stringify(new URL("../../scripts/build/createWebsiteConfig.js", import.meta.url).href)};\n` +
+      'import {access,writeFile} from "node:fs/promises";\n' +
+      `const settings=${JSON.stringify(settings)};\n` +
+      `const resultPath=${JSON.stringify(join(root, "options-result.json"))};\n` +
+      `
+const config=await createWebsiteConfig(settings);
+let reject=true;
+config.plugins.push({name:"fixture-options-interruption",options:{order:"post",handler(){if(reject){reject=false;throw Error("original prebuild options failure");}}}});
+const builder=await createBuilder({...config,configFile:false,logLevel:"silent"});
+const [first]=await Promise.allSettled([builder.build(builder.environments.client)]);
+let durable=false;
+try{await access(settings.repositoryDirectory+"/.sdlc");durable=true;}catch(error){if(error.code!=="ENOENT")throw error;}
+const [retry]=await Promise.allSettled([builder.build(builder.environments.client)]);
+const fresh=await createBuilder({...config,configFile:false,logLevel:"silent"});
+const [recovered]=await Promise.allSettled([fresh.build(fresh.environments.client)]);
+await writeFile(resultPath,JSON.stringify({first:first.status,firstMessage:first.reason?.message,durableBeforeRetry:durable,retry:retry.status,retryMessage:retry.reason?.message,recovered:recovered.status}));
+`,
+  );
+  try {
+    await promisify(execFile)(process.execPath, [runner], {
+      cwd: root,
+      timeout: 25000,
+      windowsHide: true,
+    });
+    const result = JSON.parse(
+      await readFile(join(root, "options-result.json"), "utf8"),
+    );
+    expect(result.first).toBe("rejected");
+    expect(result.firstMessage).toContain("original prebuild options failure");
+    expect(result.durableBeforeRetry).toBe(false);
+    expect(result.retry).toBe("rejected");
+    expect(result.retryMessage).toMatch(/reserved|unfinished/iu);
+    expect(result.recovered).toBe("fulfilled");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30000);

@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertOntologyQueryPublicationAllowed } from "./ontologyQueryPublicationOwnership.js";
 import { ontologyPublicationPathsOverlap } from "./ontologyPublicationPathIdentity.js";
@@ -7,11 +7,28 @@ const LOCAL_ONTOLOGY_QUERY_ARTIFACT_DIRECTORY = "query-artifacts";
 export const LOCAL_ONTOLOGY_QUERY_ARTIFACT_ROOT = `${LOCAL_ONTOLOGY_QUERY_ARTIFACT_DIRECTORY}/v1`;
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 
+function lexicalContains(parent, child) {
+  const path = relative(parent, child);
+  return (
+    path === "" ||
+    (!isAbsolute(path) && path !== ".." && !path.startsWith(`..${sep}`))
+  );
+}
+
 async function assertSeparateTrees(
   outputDirectory,
   protectedDirectory,
   message,
 ) {
+  // A junction can redirect a path while preserving its public/source route.
+  // Keep that authored namespace protected alongside native target identity.
+  const lexicalOutput = resolve(outputDirectory);
+  const lexicalProtected = resolve(protectedDirectory);
+  if (
+    lexicalContains(lexicalProtected, lexicalOutput) ||
+    lexicalContains(lexicalOutput, lexicalProtected)
+  )
+    throw new Error(message);
   if (
     await ontologyPublicationPathsOverlap(outputDirectory, protectedDirectory)
   )

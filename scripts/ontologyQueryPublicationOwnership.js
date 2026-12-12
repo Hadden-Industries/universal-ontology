@@ -153,7 +153,24 @@ async function claims(root) {
   return result;
 }
 
-async function catalogAt(root) {
+async function hasLegacyCatalogStorage(root) {
+  let handle;
+  try {
+    handle = await opendir(join(root, "catalogs"), { bufferSize: 16 });
+  } catch (error) {
+    if (["ENOENT", "ENOTDIR"].includes(error.code)) return false;
+    throw error;
+  }
+  let entries = 0;
+  for await (const entry of handle) {
+    if (++entries > 50000)
+      throw new Error("Legacy catalog storage exceeds bounded admission.");
+    if (/^[a-f0-9]{64}\.json$/u.test(entry.name)) return true;
+  }
+  return false;
+}
+
+async function catalogAt(root, conventional = false) {
   const path = join(root, "catalog.json");
   const entry = await exists(path);
   if (!entry) return undefined;
@@ -164,10 +181,11 @@ async function catalogAt(root) {
     try {
       const prefix = Buffer.alloc(4096);
       const { bytesRead } = await handle.read(prefix, 0, prefix.length, 0);
+      const text = prefix.subarray(0, bytesRead).toString("utf8");
       if (
-        /^\s*\{\s*"queryArtifactKind"\s*:\s*"universal_ontology_query_catalog"/u.test(
-          prefix.subarray(0, bytesRead).toString("utf8"),
-        )
+        /"queryArtifactKind"\s*:/u.test(text) ||
+        ((conventional || /"queryArtifactFormatVersion"\s*:\s*2/u.test(text)) &&
+          (await hasLegacyCatalogStorage(root)))
       )
         throw new Error(
           "Oversized legacy query catalog cannot establish publication ownership.",
@@ -186,17 +204,27 @@ async function catalogAt(root) {
     probe = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   } catch (error) {
     if (
-      /^\s*\{\s*"queryArtifactKind"\s*:\s*"universal_ontology_query_catalog"/u.test(
-        Buffer.from(bytes).toString("utf8"),
-      )
+      /"queryArtifactKind"\s*:/u.test(Buffer.from(bytes).toString("utf8")) ||
+      ((conventional ||
+        /"queryArtifactFormatVersion"\s*:\s*2/u.test(
+          Buffer.from(bytes).toString("utf8"),
+        )) &&
+        (await hasLegacyCatalogStorage(root)))
     )
       throw new Error("Unverified legacy query catalog bytes.", {
         cause: error,
       });
     return undefined;
   }
-  if (probe?.queryArtifactKind !== "universal_ontology_query_catalog")
+  if (probe?.queryArtifactKind !== "universal_ontology_query_catalog") {
+    if (
+      probe?.queryArtifactFormatVersion === 2 &&
+      Array.isArray(probe.releases) &&
+      (await hasLegacyCatalogStorage(root))
+    )
+      throw new Error("Unverified incomplete legacy query catalog.");
     return undefined;
+  }
   return { document: parseOntologyQueryCatalogBytes(bytes), bytes, repository };
 }
 
@@ -240,6 +268,9 @@ async function* nestedCatalogRoots(root) {
         : (await inspectOntologyPublicationPath(directory)).physicalPath;
     if (visited.has(key)) return;
     visited.add(key);
+    // Native lookup honors case aliases on filesystems that provide them.
+    // Directory enumeration spelling is not discovery-path identity.
+    if (await exists(join(directory, "catalog.json"))) yield directory;
     for await (const entry of await opendir(directory, { bufferSize: 16 })) {
       if (++entries > 50000)
         throw new Error(
@@ -250,7 +281,6 @@ async function* nestedCatalogRoots(root) {
           "Unverified linked legacy publication data; select an independent output root.",
         );
       if (entry.isDirectory()) yield* walk(join(directory, entry.name));
-      else if (entry.isFile() && entry.name === "catalog.json") yield directory;
     }
   }
   yield* walk(root);
@@ -300,16 +330,13 @@ async function checkLegacy(producer, target, root, records) {
           "Website output conflicts with an owned local catalog tree.",
         );
       if (known === "website") continue;
-      const catalog = await catalogAt(catalogRoot);
+      const isConventional = sameOntologyPublicationPath(
+        await inspectOntologyPublicationPath(conventional),
+        await inspectOntologyPublicationPath(catalogRoot),
+      );
+      const catalog = await catalogAt(catalogRoot, isConventional);
       if (!catalog) continue;
-      if (
-        sameOntologyPublicationPath(
-          await inspectOntologyPublicationPath(conventional),
-          await inspectOntologyPublicationPath(catalogRoot),
-        ) &&
-        (await hasWebsiteLayout(target, catalog))
-      )
-        continue;
+      if (isConventional && (await hasWebsiteLayout(target, catalog))) continue;
       throw new Error(
         "Website output conflicts with an existing local or unverified query catalog; preserve it and select an independent output root.",
       );
@@ -318,20 +345,22 @@ async function checkLegacy(producer, target, root, records) {
   }
   for (let ancestor = target; ; ancestor = dirname(ancestor)) {
     const catalogRoot = join(ancestor, "query/v1");
-    const known = await knownProducer(catalogRoot, records);
-    if (known === "local") {
-      if (ancestor === root || dirname(ancestor) === ancestor) break;
-      continue;
+    let route;
+    try {
+      route = await exists(join(catalogRoot, "catalog.json"));
+    } catch (error) {
+      if (error.code !== "ENOTDIR") throw error;
     }
-    if (known === "website")
-      throw new Error(
-        "Local query output conflicts with an owned website route.",
-      );
-    const catalog = await catalogAt(catalogRoot);
-    if (catalog && !isLocalCatalog(catalog.document))
-      throw new Error(
-        "Local query output conflicts with an existing website or unverified query route; select an independent root.",
-      );
+    // Recorded scopes were checked against the actual destination above.
+    // A guessed ancestor cannot enlarge an authoritative disjoint owner, and
+    // an absent route supplies no legacy publication evidence at all.
+    if (route && !(await knownProducer(catalogRoot, records))) {
+      const catalog = await catalogAt(catalogRoot, true);
+      if (catalog && !isLocalCatalog(catalog.document))
+        throw new Error(
+          "Local query output conflicts with an existing website or unverified query route; select an independent root.",
+        );
+    }
     if (ancestor === root || dirname(ancestor) === ancestor) break;
   }
 }

@@ -63,6 +63,7 @@ class WebsitePublicationCliTest(unittest.TestCase):
                 "package.json",
                 "package-lock.json",
                 "requirements.lock.txt",
+                "vite.config.mjs",
                 "docs/import-closure/contract.v1.json",
                 "src/ontologyCsv.js",
                 "src/ontologyViewModel.js",

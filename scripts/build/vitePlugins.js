@@ -194,6 +194,20 @@ export function ontologyAssetsPlugin({
   }
   return {
     name: "universal-ontology-generated-assets",
+    options: {
+      order: "post",
+      handler() {
+        if (!publicationContext && !fullOntologyContext) return;
+        const prior = invocations.get(this.environment);
+        if (prior && !prior.closed)
+          throw new Error(
+            "Website build environment is reserved by an unfinished invocation. Wait for its verified close, or use a fresh builder after an interrupted preparation.",
+          );
+        // Rolldown runs options before constructing a build. A refusal here
+        // receives no contender buildEnd/close callbacks sharing this environment.
+        invocations.set(this.environment, { writesCompleted: false });
+      },
+    },
     transformIndexHtml: {
       order: "post",
       handler(_html, context) {
@@ -221,8 +235,16 @@ export function ontologyAssetsPlugin({
       order: "pre",
       sequential: true,
       async handler() {
-        const invocation = { writesCompleted: false };
-        invocations.set(this.environment, invocation);
+        const invocation =
+          publicationContext || fullOntologyContext
+            ? invocations.get(this.environment)
+            : { writesCompleted: false };
+        if (!invocation)
+          throw new Error(
+            "Website generation requires its native options reservation.",
+          );
+        if (!publicationContext && !fullOntologyContext)
+          invocations.set(this.environment, invocation);
         try {
           if (publicationContext) {
             await assertWebsiteSourceOutputSeparation(publicationContext);

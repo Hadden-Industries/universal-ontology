@@ -111,6 +111,44 @@ test("an existing directory alias cannot route local output inside public dist",
   expect(await readdir(join(root, "dist"))).toEqual([]);
 });
 
+test.each(["dist", "src"])(
+  "a junction below the %s namespace cannot expose local publication",
+  async (tree) => {
+    const independent = join(root, "independent");
+    await mkdir(independent);
+    await writeFile(
+      join(independent, "sentinel.txt"),
+      "retained independent bytes",
+    );
+    await mkdir(join(root, tree), { recursive: true });
+    await symlink(
+      independent,
+      join(root, tree, "mcp"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    expect(await realpath(join(root, tree, "mcp"))).toBe(
+      await realpath(independent),
+    );
+    await expect(
+      generateOntologyQueryIndexes({
+        repositoryRoot: root,
+        sourceDirectory: join(root, "src"),
+        outputDirectory: join(root, tree, "mcp/v1"),
+        workerCount: 1,
+      }),
+    ).rejects.toThrow(
+      tree === "dist" ? /public dist tree/iu : /website source tree/iu,
+    );
+    expect(await readdir(independent)).toEqual(["sentinel.txt"]);
+    expect(await readFile(join(independent, "sentinel.txt"), "utf8")).toBe(
+      "retained independent bytes",
+    );
+    await expect(readdir(join(root, ".sdlc"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  },
+);
+
 test.each(["query-artifacts/v1", "dist/query/v1"])(
   "reverse public alias refuses local publication to %s",
   async (destination) => {
