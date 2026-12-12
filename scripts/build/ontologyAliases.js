@@ -4,9 +4,11 @@ import { SaxesParser } from "@rubensworks/saxes";
 import rdfCanonize from "rdf-canonize";
 import { RdfXmlParser } from "rdfxml-streaming-parser";
 import { parseRdfXmlToQuads } from "../rdfXmlToJsonLd.js";
+import { registerRdfXmlLocalEntities } from "../ontology/rdfXmlLocalEntities.js";
 import {
-  PUBLIC_ONTOLOGY_ROOT_IRI,
   DATED_ONTOLOGY_VERSION_PATTERN as DATED_VERSION,
+  ontologyPublicationPath,
+  publishedOntologyIri,
 } from "./ontologyPublication.js";
 
 const OWL_NAMESPACE = "http://www.w3.org/2002/07/owl#";
@@ -24,42 +26,35 @@ function replaceImportAttributes(source, base, targets) {
   const elements = [{ base, literal: false, importProperty: false }];
   const spans = [];
   const reifiedImports = new Map();
-  // Match the RDF/XML parser's local literal entity subset. The RDF reader
-  // has already admitted the document. No external subset is resolved here.
-  parser.on("doctype", (doctype) => {
-    for (const [, name, value] of doctype.matchAll(
-      /<!ENTITY\s+(\S+)\s+["']([^"']+)["']\s*>/gu,
-    ))
-      Object.defineProperty(parser.ENTITIES, name, {
-        value,
-        writable: true,
-        configurable: true,
-        enumerable: true,
-      });
-  });
+  registerRdfXmlLocalEntities(parser);
   parser.on("opentagstart", () => attributes.clear());
   parser.on("attribute", ({ name }) =>
     attributes.set(name, parser.position - 1),
   );
   parser.on("opentag", ({ uri, local, attributes: resolved }) => {
     const parent = elements.at(-1);
+    if (parent.literal) {
+      elements.push(parent);
+      return;
+    }
     const values = Object.values(resolved);
     const get = (namespace, name) =>
       values.find(
         (attribute) => attribute.uri === namespace && attribute.local === name,
       );
+    if (get(RDF_NAMESPACE, "parseType")?.value === "Literal") {
+      elements.push({ literal: true });
+      return;
+    }
     const xmlBase = get(XML_NAMESPACE, "base");
     const frame = {
       base: xmlBase ? resolveIri(xmlBase.value, parent.base) : parent.base,
-      literal:
-        parent.literal || get(RDF_NAMESPACE, "parseType")?.value === "Literal",
       importProperty: uri === OWL_NAMESPACE && local === "imports",
     };
     const statementId = frame.importProperty && get(RDF_NAMESPACE, "ID");
     if (statementId)
       frame.statementIri = resolveIri(`#${statementId.value}`, frame.base);
     elements.push(frame);
-    if (frame.literal) return;
     const attribute = frame.importProperty
       ? get(RDF_NAMESPACE, "resource")
       : parent.importProperty
@@ -69,7 +64,7 @@ function replaceImportAttributes(source, base, targets) {
 
     const iri = resolveIri(attribute.value, frame.base);
     const replacement = targets.get(iri);
-    if (!replacement && iri.startsWith(PUBLIC_ONTOLOGY_ROOT_IRI))
+    if (!replacement && ontologyPublicationPath(iri) !== undefined)
       throw new Error(
         `RDF/XML readers disagree on the ontology import ${iri}.`,
       );
@@ -114,7 +109,7 @@ async function createUnstableAlias(
   aliasSources,
   sourcePaths,
 ) {
-  const base = `${PUBLIC_ONTOLOGY_ROOT_IRI}${posix.dirname(outputPath)}/`;
+  const base = publishedOntologyIri(`${posix.dirname(outputPath)}/`);
   const parse = (rdfXml) =>
     parseRdfXmlToQuads({
       rdfXml,
@@ -131,13 +126,13 @@ async function createUnstableAlias(
   for (const quad of quads) {
     if (
       quad.predicate.value !== IMPORT_IRI ||
-      quad.object.termType !== "NamedNode" ||
-      !quad.object.value.startsWith(PUBLIC_ONTOLOGY_ROOT_IRI)
+      quad.object.termType !== "NamedNode"
     )
       continue;
 
     const iri = quad.object.value;
-    const path = iri.slice(PUBLIC_ONTOLOGY_ROOT_IRI.length).replace(/\/$/u, "");
+    const path = ontologyPublicationPath(iri);
+    if (path === undefined) continue;
     const directory = posix.dirname(path);
     const unstableRoute = posix.join(directory, "latest-unstable");
     const alias = aliasSources.has(unstableRoute)
@@ -147,7 +142,7 @@ async function createUnstableAlias(
       throw new Error(
         `${outputPath}: missing dated source or alias for ${iri}`,
       );
-    targets.set(iri, PUBLIC_ONTOLOGY_ROOT_IRI + alias);
+    targets.set(iri, publishedOntologyIri(alias));
   }
   // The XML reader must agree with the RDF parser even when the latter saw
   // only foreign imports. This catches disagreement over effective xml:base.

@@ -20,6 +20,7 @@ import { selectOntologyAliasSources } from "./ontologyAliases.js";
 import {
   DATED_ONTOLOGY_VERSION_PATTERN,
   PUBLIC_ONTOLOGY_ROOT_IRI,
+  ontologyPublicationPath,
 } from "./ontologyPublication.js";
 import { resolveOutputPath } from "./sourceInventory.js";
 
@@ -252,15 +253,8 @@ export async function addOntologyReferences(
         object.termType !== "NamedNode"
       )
         continue;
-      const target = new URL(object.value);
-      if (
-        target.origin !== ontologyRoot.origin ||
-        !target.pathname.startsWith(ontologyRoot.pathname)
-      )
-        continue;
-      const relativePath = decodeURIComponent(
-        target.pathname.slice(ontologyRoot.pathname.length),
-      ).replace(/\/$/u, "");
+      const relativePath = ontologyPublicationPath(object.value);
+      if (relativePath === undefined) continue;
       reference(path, relativePath);
     }
   }

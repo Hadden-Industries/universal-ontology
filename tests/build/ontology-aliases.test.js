@@ -165,7 +165,10 @@ test("keeps local entities and reified imports with Unicode, quotes and stable-o
   </owl:Ontology>
 </rdf:RDF>`;
   const expected = stable
-    .replace(resourceValue, `${root}universal/Eve&apos;s-café/latest-unstable`)
+    .replace(
+      resourceValue,
+      `${root}universal/Eve&apos;s-caf%C3%A9/latest-unstable`,
+    )
     .replace(`${root}iso/example/20260101`, `${root}iso/example/latest`);
   try {
     const ontologySources = await Promise.all([
@@ -198,6 +201,42 @@ test("preserves a no-import Universal source in both ordinary aliases", async ()
     });
     expect(aliases.get("universal/core/latest-unstable")).toEqual(
       aliases.get("universal/core/latest"),
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("resolves active numeric entity declarations and website routes without touching XML literals", async () => {
+  const root = await mkdtemp(join(tmpdir(), "uo-alias-xml-semantics-"));
+  const realTarget = "&published;universal/&dep;/20260101";
+  const literal =
+    '<owl:imports xml:base="invalid base" rdf:ID="do not touch"/>';
+  const source = `<!DOCTYPE rdf:RDF [
+    <!ENTITY dep "dep">
+    <!-- <!ENTITY dep "other"> -->
+    <!ENTITY published "https://HADDENINDUSTRIES.COM:443/ontology&#47;">
+    ]>
+    <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:owl="http://www.w3.org/2002/07/owl#" xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#">
+    <owl:Ontology rdf:about="">
+      <owl:imports rdf:resource="${realTarget}"/>
+      <rdfs:label rdf:parseType="Literal">${literal}</rdfs:label>
+    </owl:Ontology>
+    </rdf:RDF>`;
+  try {
+    const ontologySources = await Promise.all([
+      ontologySource(root, "universal/Some Family/20260101", source),
+      ontologySource(root, "universal/dep/20260101", EMPTY_ONTOLOGY),
+      ontologySource(root, "universal/other/20260101", EMPTY_ONTOLOGY),
+    ]);
+    const aliases = await generateOntologyAliases({ ontologySources });
+    expect(
+      aliases.get("universal/Some Family/latest-unstable").toString("utf8"),
+    ).toBe(
+      source.replace(
+        realTarget,
+        "https://haddenindustries.com/ontology/universal/dep/latest-unstable",
+      ),
     );
   } finally {
     await rm(root, { recursive: true, force: true });

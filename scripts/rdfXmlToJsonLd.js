@@ -9,6 +9,10 @@ import jsonld from "jsonld";
 import rdfCanonize from "rdf-canonize";
 import { SaxesParser } from "@rubensworks/saxes";
 import { RdfXmlParser } from "rdfxml-streaming-parser";
+import {
+  readRdfXmlLocalEntities,
+  registerRdfXmlLocalEntities,
+} from "./ontology/rdfXmlLocalEntities.js";
 
 const XML_NAMESPACE = "http://www.w3.org/XML/1998/namespace";
 
@@ -122,6 +126,7 @@ async function verifySemanticEquivalence(sourceQuads, jsonLdDocument) {
 
 function readDocumentBaseIri(sourceText, sourceName, fallbackBaseIRI) {
   const parser = new SaxesParser({ xmlns: true });
+  registerRdfXmlLocalEntities(parser);
   const stopAfterDocumentElement = new Error("document element inspected");
   let baseIRI;
   let documentElementFound = false;
@@ -191,8 +196,20 @@ function readDocumentBaseIri(sourceText, sourceName, fallbackBaseIRI) {
   return baseIRI;
 }
 
+class RdfXmlParserWithLocalEntities extends RdfXmlParser {
+  onDoctype(doctype) {
+    // The native hook installs internal literal entities. Feed it only the
+    // active declarations after removing comments and resolving text values.
+    super.onDoctype(
+      [...readRdfXmlLocalEntities(doctype)]
+        .map(([name, value]) => `<!ENTITY ${name} "${value}">`)
+        .join("\n"),
+    );
+  }
+}
+
 async function parseRdfXmlTextToQuads(sourceText, baseIRI) {
-  const parser = new RdfXmlParser({
+  const parser = new RdfXmlParserWithLocalEntities({
     baseIRI,
     strict: true,
     trackPosition: true,
@@ -202,7 +219,9 @@ async function parseRdfXmlTextToQuads(sourceText, baseIRI) {
   });
   const quads = [];
 
-  for await (const quad of parser.import(Readable.from([sourceText]))) {
+  // Use this configured transform rather than import(), which creates a
+  // separate base parser without the local entity hook.
+  for await (const quad of Readable.from([sourceText]).pipe(parser)) {
     quads.push(quad);
   }
 
