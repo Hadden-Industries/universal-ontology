@@ -1356,6 +1356,60 @@ class TransactionalHostConfigurationPublicationTests(unittest.TestCase):
             self.assertIn("confirmed absent", str(raised.exception).lower())
             self.assertIn("restoration", str(raised.exception).lower())
 
+    def test_dangling_backup_link_cannot_replace_the_live_configuration(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            first, second = root / ".mcp.json", root / "second.json"
+            first_stage, second_stage = root / "first.tmp", root / "second.tmp"
+            first.write_bytes(b"original user host document")
+            second.write_bytes(b"original second document")
+            first_stage.write_bytes(b"published user and managed host document")
+            second_stage.write_bytes(b"published second document")
+            real_native = (
+                set_up_mcp_servers._replace_existing_file_and_retain_displaced_file
+            )
+            backup_paths = []
+            primary_error = OSError("second activation failed")
+
+            def replace_backup_with_dangling_link(destination, staged, displaced):
+                if destination == second:
+                    backup = backup_paths[0]
+                    backup.unlink()
+                    try:
+                        backup.symlink_to(root / "missing-recovery-target")
+                    except (OSError, NotImplementedError) as error:
+                        self.skipTest(f"Native file symlinks are unavailable: {error}")
+                    self.assertTrue(backup.is_symlink())
+                    self.assertFalse(backup.exists())
+                    raise primary_error
+                real_native(destination, staged, displaced)
+                backup_paths.append(displaced)
+
+            with mock.patch.object(
+                set_up_mcp_servers,
+                "_replace_existing_file_and_retain_displaced_file",
+                side_effect=replace_backup_with_dangling_link,
+            ):
+                with self.assertRaises(set_up_mcp_servers.SetupError) as raised:
+                    set_up_mcp_servers._activate_staged_file_replacements(
+                        root,
+                        [(first, first_stage), (second, second_stage)],
+                        expected_destination_bytes_by_path={
+                            first: b"original user host document",
+                            second: b"original second document",
+                        },
+                    )
+            self.assertIs(raised.exception.__cause__, primary_error)
+            self.assertFalse(first.is_symlink())
+            self.assertEqual(
+                first.read_bytes(), b"published user and managed host document"
+            )
+            self.assertEqual(second.read_bytes(), b"original second document")
+            self.assertTrue(backup_paths[0].is_symlink())
+            self.assertIn(str(backup_paths[0]), str(raised.exception))
+            self.assertIn("not a regular file", str(raised.exception))
+            self.assertIn("unverified", str(raised.exception).lower())
+
     def test_backup_metadata_denial_does_not_prevent_native_restore_or_claim_absence(
         self,
     ):

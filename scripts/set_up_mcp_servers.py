@@ -2270,6 +2270,17 @@ def _activate_staged_file_replacements(
                     continue
 
                 if backup_path is not None:
+                    try:
+                        backup_status = backup_path.lstat()
+                    except OSError:
+                        # Unavailable metadata does not establish that native
+                        # restoration is impossible; let the OS decide below.
+                        pass
+                    else:
+                        if not stat.S_ISREG(backup_status.st_mode):
+                            raise OSError(
+                                f"Rollback backup is not a regular file: {backup_path}."
+                            )
                     # The native restore owns the disposition. A missing or
                     # inaccessible backup must never authorize unlinking a
                     # destination that already existed before this transaction.
