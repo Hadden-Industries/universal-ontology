@@ -17,11 +17,13 @@ try {
     requestId: request.requestId,
     content: Buffer.from(request.contentBase64, "base64"),
   });
-  if (report.schemaVersion !== 5) throw new Error("Expected result schema 5");
+  // The installed producer validates its current schema and package identity.
+  // This consumer binds only the requested operation and logical document.
   validateQualityResult(report, {
     operation: "format",
     exitCode: 0,
     requestId: request.requestId,
+    documentPath: request.path,
   });
   if (
     report.operationStatus !== "completed" ||

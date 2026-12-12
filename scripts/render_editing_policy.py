@@ -56,14 +56,17 @@ def format_generated_document(rendered: str) -> bytes:
         check=False,
         timeout=30,
     )
+    if result.returncode != 0:
+        raise RuntimeError(
+            "Generated policy failed canonical Markdown quality: "
+            + (result.stderr or result.stdout)[:2048]
+        )
     report = json.loads(result.stdout)
     document = report.get("document") if isinstance(report, dict) else None
     if (
-        result.returncode != 0
-        or not isinstance(report, dict)
+        not isinstance(report, dict)
         or report.get("exitCode") != 0
         or report.get("operation") != "format"
-        or report.get("schemaVersion") != 5
         or report.get("operationStatus") != "completed"
         or report.get("writtenPaths") != []
         or report.get("errors") != []

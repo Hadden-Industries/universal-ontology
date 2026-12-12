@@ -27,15 +27,77 @@ PYTHON = sys.executable
 class CanonicalFormatterFailureTest(unittest.TestCase):
     def test_excluded_generated_document_preserves_input_bytes(self):
         rendered = "# Policy\n\nFirst sentence. Second sentence.\n"
+        authored_path = REPOSITORY_ROOT / "docs" / "policy" / "README.md"
+        before = {
+            path: path.read_bytes() for path in (authored_path, GENERATED_DOCUMENT_PATH)
+        }
         # Prove that policy selection, rather than already-clean input, preserves bytes.
         with patch(
             "render_editing_policy.GENERATED_DOCUMENT_PATH",
-            REPOSITORY_ROOT / "docs" / "policy" / "README.md",
+            authored_path,
         ):
             self.assertNotEqual(
                 format_generated_document(rendered), rendered.encode("utf-8")
             )
         self.assertEqual(format_generated_document(rendered), rendered.encode("utf-8"))
+        self.assertEqual({path: path.read_bytes() for path in before}, before)
+
+    def test_native_quality_refusal_is_reported_without_publishing_or_changing_a_file(
+        self,
+    ):
+        path = REPOSITORY_ROOT / "docs" / "policy" / "README.md"
+        before = path.read_bytes()
+        with patch("render_editing_policy.GENERATED_DOCUMENT_PATH", path):
+            with self.assertRaisesRegex(RuntimeError, "canonical Markdown quality"):
+                format_generated_document("# Policy\n\n![](missing-image.png)\n")
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_native_process_failure_preserves_its_diagnostic_before_decoding_stdout(
+        self,
+    ):
+        with patch(
+            "render_editing_policy.subprocess.run",
+            return_value=subprocess.CompletedProcess(
+                [], 2, stdout="", stderr="Native formatter refused the request"
+            ),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "Native formatter refused"):
+                format_generated_document("# Policy\n")
+
+    def test_consumer_rejects_unsuccessful_or_writing_native_replies(self):
+        mutations = (
+            {"exitCode": 1},
+            {"operation": "check"},
+            {"operationStatus": "failed"},
+            {"writtenPaths": ["docs/policy/Editing-Policy.generated.md"]},
+            {"errors": [{"message": "native refusal"}]},
+            {"document": None},
+        )
+        for mutation in mutations:
+            with self.subTest(mutation=mutation):
+
+                def refused_reply(*args, input, **kwargs):
+                    request = json.loads(input)
+                    report = {
+                        "exitCode": 0,
+                        "operation": "format",
+                        "operationStatus": "completed",
+                        "writtenPaths": [],
+                        "errors": [],
+                        "document": request,
+                    }
+                    report.update(mutation)
+                    return subprocess.CompletedProcess(
+                        args, 0, stdout=json.dumps(report), stderr=""
+                    )
+
+                with patch(
+                    "render_editing_policy.subprocess.run", side_effect=refused_reply
+                ):
+                    with self.assertRaisesRegex(
+                        RuntimeError, "canonical Markdown quality"
+                    ):
+                        format_generated_document("# Policy\n")
 
     def test_non_object_native_report_is_an_operation_failure(self):
         with patch(
@@ -59,7 +121,6 @@ class CanonicalFormatterFailureTest(unittest.TestCase):
                             {
                                 "exitCode": 0,
                                 "operation": "format",
-                                "schemaVersion": 5,
                                 "operationStatus": "completed",
                                 "writtenPaths": [],
                                 "errors": [],

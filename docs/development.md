@@ -288,8 +288,11 @@ The generated sidebar is also excluded from authored Markdown formatting because
 See the [documentation authoring guide](editing-policy/README.md) for source ownership and release acceptance limits.
 
 Root npm commands invoke the installed public bin using explicit repository roots.
-The generator calls a small Node adapter using public `processLogicalDocument` and `validateQualityResult`; Python owns graph freshness and publication writes.
-The adapter independently requires result schema 5, successful operation, unchanged request/path identity and no checkout writes.
+The generator calls a small Node adapter using public `processLogicalDocument` and `validateQualityResult`.
+Python owns graph freshness and publication writes.
+The installed producer validates its current result schema and package identity through its public API.
+The adapter independently requires successful operation, unchanged request and path identity, and zero checkout writes.
+Python repeats those consumer checks before publishing bytes.
 `.markdown-quality-execution.json` retains the ordinary 30-second execution ceiling; package defaults supply other finite bounds.
 
 Every functional PR/main route runs a fresh full-corpus check on Windows and Ubuntu, even for a target-only change.
@@ -497,7 +500,10 @@ Authored documentation selects only its content check; preserved documents do no
 Mixed changes retain every applicable consumer check.
 Unselected ontology work needs no Python provisioning; the aggregate independently verifies selection and every selected consumer's completion receipt.
 
-Reviewed test-only edits can select the complete build, import-closure, query/projection, frontend, MCP, distribution or utility family inside the existing Node consumer. The closed inventory contains 73 existing test files. Mixed known test families run their union. Source, fixture, dependency, new/unknown test, deletion, rename and shared-control changes retain the conservative route.
+Reviewed test-only edits can select the complete build, import-closure, query/projection, frontend, MCP, distribution or utility family inside the existing Node consumer.
+The closed inventory contains 73 existing test files.
+Mixed known test families run their union.
+Source, fixture, dependency, new/unknown test, deletion, rename and shared-control changes retain the conservative route.
 
 Full qualification retains complete discovery and tooling ownership.
 No production website build is needed solely for an isolated reviewed test-file edit; fixture builds within its selected family still execute.
