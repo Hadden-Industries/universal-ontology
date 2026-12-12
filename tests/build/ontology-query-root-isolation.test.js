@@ -149,6 +149,75 @@ test.each(["dist", "src"])(
   },
 );
 
+test("native distinct Kelvin siblings remain independent publication roots", async () => {
+  const source = join(root, "packages");
+  const sibling = join(root, "pacKages");
+  await cp(join(root, "src"), source, { recursive: true });
+  await mkdir(sibling, { recursive: true });
+  const left = await lstat(source, { bigint: true });
+  const right = await lstat(sibling, { bigint: true });
+  expect(left.ino).not.toBe(0n);
+  expect(right.ino).not.toBe(0n);
+  const publication = generateOntologyQueryIndexes({
+    repositoryRoot: root,
+    sourceDirectory: source,
+    outputDirectory: join(sibling, "local"),
+    workerCount: 1,
+  });
+  if (left.dev === right.dev && left.ino === right.ino)
+    await expect(publication).rejects.toThrow(/website source tree/iu);
+  else {
+    await expect(publication).resolves.toHaveProperty("releases");
+    expect(await readdir(source)).toEqual(["universal"]);
+  }
+});
+
+test("native casing of a protected namespace stays protected across its child junction", async () => {
+  const source = join(root, "packages");
+  const independent = join(root, "independent");
+  await cp(join(root, "src"), source, { recursive: true });
+  await mkdir(independent);
+  await symlink(
+    independent,
+    join(source, "mcp"),
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  let namespace = join(root, "PACKAGES");
+  try {
+    const [left, right] = await Promise.all([
+      lstat(source, { bigint: true }),
+      lstat(namespace, { bigint: true }),
+    ]);
+    if (left.dev !== right.dev || left.ino !== right.ino) namespace = source;
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    namespace = source;
+  }
+  await expect(
+    generateOntologyQueryIndexes({
+      repositoryRoot: root,
+      sourceDirectory: source,
+      outputDirectory: join(namespace, "mcp/v1"),
+      workerCount: 1,
+    }),
+  ).rejects.toThrow(/website source tree/iu);
+  expect(await readdir(independent)).toEqual([]);
+});
+
+test("unresolved folded prefixes retain an explicit unverified disposition", async () => {
+  await expect(
+    generateOntologyQueryIndexes({
+      repositoryRoot: root,
+      sourceDirectory: join(root, "FuturePackages"),
+      outputDirectory: join(root, "futurepackages/local"),
+      workerCount: 1,
+    }),
+  ).rejects.toMatchObject({ code: "ONTOLOGY_PUBLICATION_PATH_UNCERTAIN" });
+  await expect(readdir(join(root, ".sdlc"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+});
+
 test.each(["query-artifacts/v1", "dist/query/v1"])(
   "reverse public alias refuses local publication to %s",
   async (destination) => {

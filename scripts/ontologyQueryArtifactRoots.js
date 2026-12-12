@@ -1,18 +1,39 @@
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertOntologyQueryPublicationAllowed } from "./ontologyQueryPublicationOwnership.js";
-import { ontologyPublicationPathsOverlap } from "./ontologyPublicationPathIdentity.js";
+import {
+  inspectOntologyPublicationPath,
+  ontologyPublicationPathsOverlap,
+  sameOntologyPublicationPath,
+} from "./ontologyPublicationPathIdentity.js";
 
 const LOCAL_ONTOLOGY_QUERY_ARTIFACT_DIRECTORY = "query-artifacts";
 export const LOCAL_ONTOLOGY_QUERY_ARTIFACT_ROOT = `${LOCAL_ONTOLOGY_QUERY_ARTIFACT_DIRECTORY}/v1`;
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 
-function lexicalContains(parent, child) {
+async function lexicalContains(parent, child) {
+  if (
+    parent === child ||
+    child.startsWith(parent.endsWith(sep) ? parent : parent + sep)
+  )
+    return true;
   const path = relative(parent, child);
-  return (
+  const foldedPrefix =
     path === "" ||
-    (!isAbsolute(path) && path !== ".." && !path.startsWith(`..${sep}`))
-  );
+    (!isAbsolute(path) && path !== ".." && !path.startsWith(`..${sep}`));
+  if (!foldedPrefix) return false;
+  // Inspect the lexical prefix before any redirected descendant. A folded
+  // spelling alone does not establish that it names the protected namespace.
+  let ancestor = child;
+  for (let depth = path.split(sep).filter(Boolean).length; depth > 0; depth--)
+    ancestor = dirname(ancestor);
+  const [protectedRoot, observedAncestor] = await Promise.all([
+    inspectOntologyPublicationPath(parent),
+    inspectOntologyPublicationPath(ancestor),
+  ]);
+  if (protectedRoot.kind === "missing" && observedAncestor.kind === "missing")
+    return ontologyPublicationPathsOverlap(parent, ancestor);
+  return sameOntologyPublicationPath(protectedRoot, observedAncestor);
 }
 
 async function assertSeparateTrees(
@@ -25,8 +46,8 @@ async function assertSeparateTrees(
   const lexicalOutput = resolve(outputDirectory);
   const lexicalProtected = resolve(protectedDirectory);
   if (
-    lexicalContains(lexicalProtected, lexicalOutput) ||
-    lexicalContains(lexicalOutput, lexicalProtected)
+    (await lexicalContains(lexicalProtected, lexicalOutput)) ||
+    (await lexicalContains(lexicalOutput, lexicalProtected))
   )
     throw new Error(message);
   if (
