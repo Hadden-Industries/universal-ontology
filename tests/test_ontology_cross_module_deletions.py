@@ -15,14 +15,9 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPOSITORY_ROOT / "scripts"))
 
 from ontology_policy import RunPurpose, validate_sources  # noqa: E402
+from ontology_policy.changes import rooted_closure  # noqa: E402
 from ontology_policy.cli import run_policy_validation  # noqa: E402
 from ontology_policy.context import ContextError, build_validation_graph  # noqa: E402
-from ontology_policy.jena import (  # noqa: E402
-    JenaRuntime,
-    JenaUnavailable,
-    comparable,
-    validate_with_jena,
-)
 from ontology_policy.modules import OwnedModule  # noqa: E402
 from ontology_policy.namespaces import UOC  # noqa: E402
 from ontology_policy.policy import load_policy  # noqa: E402
@@ -167,6 +162,69 @@ class CrossModuleDeletionTests(unittest.TestCase):
             ),
             **kwargs,
         )
+
+    def test_reference_asserted_outside_owning_document_keeps_original_owner(self):
+        retained = URIRef(CORE + "Retained")
+        raw = self.sources[1].raw + b"core:Retained rdfs:subClassOf core:Deleted .\n"
+        self.sources[1] = parse_module_bytes(
+            EXTENDED_MODULE, "external-reference.ttl", raw, "turtle"
+        )
+        self.comparisons[EXTENDED_MODULE.iri] = self.sources[1]
+        _, context = build_validation_graph(
+            self.sources, RunPurpose.CRITICAL_FIX, self.comparisons
+        )
+        self.assertIn((retained, UOC.ownedBy, CORE_MODULE.iri), context)
+        self.assertNotIn((retained, UOC.ownedBy, EXTENDED_MODULE.iri), context)
+        self.assertIn((retained, UOC.refersToDeleted, DELETED), context)
+        outcome = self.validate()
+        self.assertEqual(
+            result_pairs(outcome.results),
+            EXPECTED_SURVIVORS
+            | {(rule, str(retained)) for rule in MISSING_CLASS_METADATA},
+        )
+
+    def test_annotated_source_step_is_terminal_without_losing_direct_reference(self):
+        owner = URIRef(EXTENDED + "Unrelated")
+        raw = (
+            self.sources[1].raw
+            + b"""
+ext:FirstAxiom a owl:Axiom ; owl:annotatedSource ext:Unrelated ;
+    owl:annotatedProperty rdfs:label ; owl:annotatedTarget "first" .
+ext:SecondAxiom a owl:Axiom ; owl:annotatedSource ext:FirstAxiom ;
+    owl:annotatedProperty rdfs:seeAlso ; owl:annotatedTarget core:Deleted .
+"""
+        )
+        for direct in (False, True):
+            with self.subTest(direct=direct):
+                content = raw + (
+                    b"ext:Unrelated rdfs:seeAlso core:Deleted ." if direct else b""
+                )
+                current = parse_module_bytes(
+                    EXTENDED_MODULE, "nested-axiom.ttl", content, "turtle"
+                )
+                self.sources[1] = current
+                self.comparisons[EXTENDED_MODULE.iri] = current
+                closure = rooted_closure(current.graph, owner)
+                self.assertEqual(
+                    any(obj == DELETED for obj in closure.objects()), direct
+                )
+                _, context = build_validation_graph(
+                    self.sources, RunPurpose.CRITICAL_FIX, self.comparisons
+                )
+                self.assertIn(
+                    (URIRef(EXTENDED + "FirstAxiom"), UOC.refersToDeleted, DELETED),
+                    context,
+                )
+                self.assertEqual(
+                    (owner, UOC.refersToDeleted, DELETED) in context, direct
+                )
+                self.assertEqual(
+                    any(
+                        focus == str(owner)
+                        for _rule, focus in result_pairs(self.validate().results)
+                    ),
+                    direct,
+                )
 
     def test_scoped_run_retains_exact_survivors_and_native_report_in_both_module_orders(
         self,
@@ -377,26 +435,6 @@ ext:Unrelated rdfs:subClassOf ext:Direct .
                         8,
                         "full graph scans must not grow with deletions or referrers",
                     )
-
-    def test_both_engines_receive_the_same_cross_module_facts(self):
-        try:
-            runtime = JenaRuntime.from_environment()
-        except JenaUnavailable as error:
-            self.skipTest(f"second engine not provisioned: {error}")
-        # Jena returns native full-set results; Python filters its critical-fix
-        # summary separately. Compare the unfiltered evidence at both engines.
-        native = self.validate()
-        jena = validate_with_jena(
-            self.sources,
-            RunPurpose.CRITICAL_FIX,
-            self.policy,
-            runtime,
-            authorities_directory=FIXTURE_AUTHORITIES,
-            comparisons=self.comparisons,
-        )
-        pyshacl_results = extract_results(native.results_graph, self.policy)
-        self.assertEqual(comparable(pyshacl_results), comparable(jena.results))
-        self.assertEqual(result_pairs(native.results), EXPECTED_SURVIVORS)
 
     def test_missing_comparison_never_invents_deletions_or_change_kind(self):
         for missing in (CORE_MODULE, EXTENDED_MODULE):

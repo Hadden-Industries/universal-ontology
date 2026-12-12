@@ -160,8 +160,15 @@ def build_validation_graph(
 
     # A survivor may precede the module that deletes its target. Resolve only
     # after classifying the complete set, against current source graphs alone.
+    # Named ownership survives assertions made in another module's document;
+    # blank-node ownership must retain its source-local provenance.
+    named_owned = {
+        subject
+        for subject in context.subjects(UOC.ownedBy, None)
+        if isinstance(subject, URIRef)
+    }
     for source in sources:
-        for referrer, gone in deleted_subject_referrers(source, deleted):
+        for referrer, gone in deleted_subject_referrers(source, deleted, named_owned):
             context.add((referrer, UOC.refersToDeleted, gone))
 
     union = Graph()
