@@ -12,7 +12,8 @@ from pathlib import Path
 import rdflib
 from rdflib import OWL, RDF, Graph, URIRef
 
-from .modules import OwnedModule
+from .modules import OwnedModule, require_active_identity
+from .namespaces import REPOSITORY_ROOT
 
 
 class InputError(Exception):
@@ -45,6 +46,16 @@ class ModuleSource:
     @property
     def digest(self) -> str:
         return "sha256:" + hashlib.sha256(self.raw).hexdigest()
+
+
+def module_ontology_headers(source: ModuleSource) -> tuple[URIRef, ...]:
+    """Find headers belonging to this module, with its allowed terminal slash."""
+    ontology = str(source.module.ontology_iri).removesuffix("/")
+    return tuple(
+        header
+        for header in source.graph.subjects(RDF.type, OWL.Ontology)
+        if isinstance(header, URIRef) and str(header).removesuffix("/") == ontology
+    )
 
 
 def owned_subjects(source: ModuleSource):
@@ -134,3 +145,26 @@ def read_module_source(
         detail = exc.stderr.decode("utf-8", errors="replace").strip()
         raise InputError(f"git object {spec} is unavailable: {detail}") from exc
     return parse_module_bytes(module, spec, raw, detect_format(relative, raw))
+
+
+def read_activated_module(
+    module: OwnedModule, repository: Path = REPOSITORY_ROOT
+) -> ModuleSource:
+    """Capture and verify the dated bytes named in the current activation record."""
+    path, version, digest = require_active_identity(module)
+    root = repository.resolve()
+    if not (root / path).resolve().is_relative_to(root):
+        raise InputError(f"Active artifact {path} lies outside the repository.")
+    source = read_module_source(module, path, repository=root)
+    if source.digest != digest:
+        raise InputError(
+            f"{path} no longer matches the activation record ({digest} recorded, {source.digest} now)."
+        )
+    headers = module_ontology_headers(source)
+    if len(headers) != 1 or set(source.graph.objects(headers[0], OWL.versionIRI)) != {
+        version
+    }:
+        raise InputError(
+            f"{path} must declare the reviewed ontology header and exact version IRI {version}."
+        )
+    return source

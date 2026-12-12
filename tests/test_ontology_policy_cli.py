@@ -1,9 +1,11 @@
 """The retained operational command routes --purpose runs to the SHACL policy with the documented status contract."""
 
+import dataclasses
 import subprocess
 import sys
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPOSITORY_ROOT / "scripts"))
@@ -15,8 +17,9 @@ from ontology_policy.cli import (  # noqa: E402
     draft_passes,
     module_for_path,
 )
-from ontology_policy.context import ContextError  # noqa: E402
-from ontology_policy.modules import load_owned_modules  # noqa: E402
+from ontology_policy.context import ContextError, require_coherent_import_pins  # noqa: E402
+from ontology_policy.modules import PolicyDefinitionError, load_owned_modules  # noqa: E402
+from ontology_policy.snapshots import parse_module_bytes, read_activated_module  # noqa: E402
 from ontology_run_purpose import RunPurpose  # noqa: E402
 
 COMMAND = [
@@ -138,8 +141,6 @@ class SourceAssemblyTest(unittest.TestCase):
     def test_an_active_artifact_whose_bytes_drift_from_the_activation_digest_is_refused(
         self,
     ):
-        import dataclasses
-
         core = [m for m in self.modules if m.label == "Universal Core"][0]
         self.assertTrue(
             core.active_content_digest
@@ -155,6 +156,77 @@ class SourceAssemblyTest(unittest.TestCase):
             ContextError, "no longer matches the activation record"
         ):
             assemble_sources(RunPurpose.LATEST_ACTIVE, [], drifted, REPOSITORY_ROOT)
+
+    def test_active_sources_require_the_recorded_version_and_digest(self):
+        source = self.modules[0]
+        for invalid in (
+            dataclasses.replace(source, active_content_digest=None),
+            dataclasses.replace(
+                source,
+                active_version_iri=source.active_version_iri.replace(
+                    "20260912", "20260714"
+                ),
+            ),
+        ):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises((ContextError, PolicyDefinitionError)):
+                    assemble_sources(
+                        RunPurpose.LATEST_ACTIVE, [], (invalid,), REPOSITORY_ROOT
+                    )
+
+    def test_active_registry_requires_complete_members_and_path_identity(self):
+        current = (REPOSITORY_ROOT / "policy/activation.ttl").read_text(
+            encoding="utf-8"
+        )
+        alternatives = {
+            "missing member": current.replace(
+                "uop:module uoa:core , ", "uop:module ", 1
+            ),
+            "unaccounted member": current.replace(
+                "uop:module uoa:core , ", "uop:module uoa:unknown , uoa:core , ", 1
+            ),
+            "wrong family path": current.replace(
+                '"src/universal/core/20260912"', '"src/universal/extended/20260912"', 1
+            ),
+            "wrong version": current.replace("core/20260912> ;", "core/20260714> ;", 1),
+        }
+        with TemporaryDirectory() as scratch:
+            path = Path(scratch)
+            for name, text in alternatives.items():
+                with self.subTest(name=name):
+                    self.assertNotEqual(text, current)
+                    (path / "activation.ttl").write_text(text, encoding="utf-8")
+                    with self.assertRaises(PolicyDefinitionError):
+                        load_owned_modules(path)
+
+    def test_import_pins_distinguish_owned_ontology_identity_from_similar_prefixes(
+        self,
+    ):
+        core = self.modules[0]
+        extended = next(
+            module for module in self.modules if module.label == "Universal Extended"
+        )
+        core_source = read_activated_module(core, REPOSITORY_ROOT)
+        for target, accepted in (
+            (str(core.active_version_iri), True),
+            (
+                "https://haddenindustries.com/ontology/universal/core-other/20260714",
+                True,
+            ),
+            (str(core.ontology_iri), False),
+            (str(core.ontology_iri) + "20260714", False),
+        ):
+            content = f"""
+                <{extended.ontology_iri}> a <http://www.w3.org/2002/07/owl#Ontology> ;
+                    <http://www.w3.org/2002/07/owl#imports> <{target}> .
+            """
+            dependant = parse_module_bytes(extended, "fixture.ttl", content.encode())
+            with self.subTest(target=target):
+                if accepted:
+                    require_coherent_import_pins([core_source, dependant])
+                else:
+                    with self.assertRaisesRegex(ContextError, "does not match"):
+                        require_coherent_import_pins([core_source, dependant])
 
     def test_draft_passes_merge_identical_documents_and_split_differing_ones(self):
         """A range that touches a working file and its promoted artifact validates each distinct document once."""

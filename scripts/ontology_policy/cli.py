@@ -24,7 +24,12 @@ from .context import ContextError
 from .modules import OwnedModule, PolicyDefinitionError, load_owned_modules
 from .policy import load_policy
 from .reports import REPORT_DIRECTORY, format_results, github_annotation, write_report
-from .snapshots import InputError, ModuleSource, read_module_source
+from .snapshots import (
+    InputError,
+    ModuleSource,
+    read_activated_module,
+    read_module_source,
+)
 from .validation import STATUS_ERROR, ValidationOutcome, validate_sources
 
 
@@ -91,16 +96,11 @@ def assemble_sources(
 def active_artifact_source(
     module: OwnedModule, repository: Path | None = None
 ) -> ModuleSource:
-    """Read the activated artifact and refuse bytes that differ from the digest recorded at activation."""
-    source = read_module_source(
-        module, module.active_artifact_path, repository=repository
-    )
-    if module.active_content_digest and source.digest != module.active_content_digest:
-        raise ContextError(
-            f"{module.active_artifact_path} no longer matches the activation record "
-            f"({module.active_content_digest} recorded, {source.digest} now); re-activate through the qualified procedure."
-        )
-    return source
+    """Report a refused active snapshot as unavailable validation context."""
+    try:
+        return read_activated_module(module, repository or Path.cwd())
+    except InputError as error:
+        raise ContextError(str(error)) from error
 
 
 def assemble_comparisons(

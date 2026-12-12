@@ -80,12 +80,16 @@ class WebsitePublicationCliTest(unittest.TestCase):
                 f"""
                 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
                 @prefix uop: <https://haddenindustries.com/ontology/policy#> .
+                @prefix uoa: <https://haddenindustries.com/ontology/policy/activation/> .
+                uoa:ActiveSet a uop:ActiveSet ; uop:module <{MODULE}> .
                 <{MODULE}> a uop:OwnedModule ;
                     rdfs:label "Fixture module" ;
                     uop:ontologyIri <{PUBLIC}universal/core/> ;
                     uop:ownedNamespace <{PUBLIC}universal/core/> ;
-                    uop:workingPath "src/{ACTIVE}" ;
-                    uop:activeArtifactPath "src/{ACTIVE}" .
+                    uop:workingPath "core/universal-core.owl" ;
+                    uop:activeArtifactPath "src/{ACTIVE}" ;
+                    uop:activeVersionIri <{PUBLIC}{ACTIVE}> ;
+                    uop:activeContentDigest "sha256:{hashlib.sha256(active).hexdigest()}" .
                 """,
                 encoding="utf-8",
             )

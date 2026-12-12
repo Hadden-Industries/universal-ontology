@@ -10,7 +10,6 @@ the exact source bytes. It never repairs anything.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import shutil
 import subprocess
@@ -18,10 +17,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .authorities import authority_identities
-from .modules import load_owned_modules
+from .modules import PolicyDefinitionError, load_owned_modules
 from .namespaces import REPOSITORY_ROOT
 from .policy import load_policy
 from .reports import RECEIPT_FILENAME, lock_identity
+from .snapshots import InputError, ModuleSource, read_activated_module
 
 
 class PublicationRefusal(Exception):
@@ -35,15 +35,10 @@ class GateVerdict:
     policy_identity: str
 
 
-def _digest(path: Path) -> str:
-    return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
-
-
 def check_publication_gate(
     *,
-    repository: Path,
     report_directory: Path,
-    active_artifacts: dict,
+    active_sources: tuple[ModuleSource, ...],
     policy_identity: str,
     authority_identities: tuple,
     lock_identity: str,
@@ -78,9 +73,20 @@ def check_publication_gate(
         raise PublicationRefusal(
             "The dependency lock changed since qualification; re-qualify before publishing."
         )
-    qualified = {m["module"]: m for m in receipt.get("modules", [])}
+    recorded_modules = receipt.get("modules", [])
+    qualified = {m["module"]: m for m in recorded_modules}
+    active = {str(source.module.iri): source for source in active_sources}
+    if (
+        not active
+        or len(active) != len(active_sources)
+        or len(qualified) != len(recorded_modules)
+    ):
+        raise PublicationRefusal(
+            "Activation and qualification require unique, nonempty module sets."
+        )
     bound = []
-    for module_iri, artifact in sorted(active_artifacts.items()):
+    for module_iri, source in sorted(active.items()):
+        artifact = source.locator
         entry = qualified.get(module_iri)
         if entry is None:
             raise PublicationRefusal(
@@ -90,10 +96,7 @@ def check_publication_gate(
             raise PublicationRefusal(
                 f"Module {module_iri} was qualified as {entry['locator']} but the active artifact is {artifact}."
             )
-        source = repository / artifact
-        if not source.is_file():
-            raise PublicationRefusal(f"Active artifact {artifact} is missing.")
-        current = _digest(source)
+        current = source.digest
         if current != entry["digest"]:
             raise PublicationRefusal(
                 f"{artifact} differs from the qualified bytes ({entry['digest']} recorded, {current} now)."
@@ -103,11 +106,15 @@ def check_publication_gate(
             if artifact.startswith("src/")
             else dist_directory / artifact
         )
-        if not derived.is_file() or derived.read_bytes() != source.read_bytes():
+        if not derived.is_file() or derived.read_bytes() != source.raw:
             raise PublicationRefusal(
                 f"The derived output {derived} does not match the qualified source bytes of {artifact}; rebuild before publishing."
             )
         bound.append(artifact)
+    if qualified.keys() != active.keys():
+        raise PublicationRefusal(
+            "The qualification receipt covers a different active module set."
+        )
     return GateVerdict(receipt["purpose"], tuple(bound), policy_identity)
 
 
@@ -128,16 +135,19 @@ def check_repository_publication(
     from .validation import required_authorities
 
     required = required_authorities(policy)
-    active = {
-        str(m.iri): m.active_artifact_path
-        for m in load_owned_modules(policy_directory)
-        if m.active_artifact_path
-    }
+    try:
+        active = tuple(
+            read_activated_module(module, repository)
+            for module in load_owned_modules(policy_directory)
+        )
+    except (InputError, PolicyDefinitionError) as error:
+        raise PublicationRefusal(
+            f"Active ontology identity refused: {error}"
+        ) from error
     candidate = dist_directory if dist_directory is not None else repository / "dist"
     verdict = check_publication_gate(
-        repository=repository,
         report_directory=report_directory,
-        active_artifacts=active,
+        active_sources=active,
         policy_identity=policy.identity,
         authority_identities=authority_identities(authorities_directory, required)
         if required

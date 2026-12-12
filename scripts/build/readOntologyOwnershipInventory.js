@@ -4,14 +4,29 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
+const ownershipInputs = [
+  "policy/activation.ttl",
+  "scripts/ontology_policy/modules.py",
+  "scripts/ontology_policy/namespaces.py",
+  "scripts/ontology_policy/snapshots.py",
+];
+
+async function ownershipIdentity(repositoryRoot) {
+  const hash = createHash("sha256");
+  for (const relativePath of ownershipInputs) {
+    hash.update(relativePath).update("\0");
+    hash.update(
+      createHash("sha256")
+        .update(await readFile(join(repositoryRoot, relativePath)))
+        .digest(),
+    );
+  }
+  return hash.digest("hex");
+}
+
 /** Reuse the policy owner's module registry through the existing repository venv. */
 export async function readOntologyOwnershipInventory(repositoryRoot) {
-  const policy = await readFile(
-    join(repositoryRoot, "policy", "activation.ttl"),
-  );
-  const owner = await readFile(
-    join(repositoryRoot, "scripts", "ontology_policy", "modules.py"),
-  );
+  const sha256 = await ownershipIdentity(repositoryRoot);
   const python = join(
     repositoryRoot,
     ".venv",
@@ -19,11 +34,20 @@ export async function readOntologyOwnershipInventory(repositoryRoot) {
       ? ["Scripts", "python.exe"]
       : ["bin", "python"]),
   );
-  const script =
-    "import json; from ontology_policy.modules import load_owned_modules; print(json.dumps([{'ontologyIri': str(m.ontology_iri), 'ownedNamespaces': list(m.owned_namespaces), 'workingPath': m.working_path, 'activeArtifactPath': m.active_artifact_path, 'activeContentDigest': m.active_content_digest} for m in load_owned_modules()]))";
+  const script = [
+    "import json, sys",
+    "sys.path.insert(0, '.')",
+    "from ontology_policy.modules import load_owned_modules",
+    "from ontology_policy.snapshots import read_activated_module",
+    "inventory = []",
+    "for module in load_owned_modules():",
+    "    active = read_activated_module(module)",
+    "    inventory.append(dict(ontologyIri=str(module.ontology_iri), ownedNamespaces=list(module.owned_namespaces), workingPath=module.working_path, activeArtifactPath=active.locator, activeContentDigest=active.digest))",
+    "print(json.dumps(inventory))",
+  ].join("\n");
   const { stdout } = await promisify(execFile)(
     python,
-    ["-B", "-X", "utf8", "-c", script],
+    ["-I", "-B", "-X", "utf8", "-c", script],
     {
       // Match the import root used by the repository's Python script entry points.
       cwd: join(repositoryRoot, "scripts"),
@@ -32,27 +56,14 @@ export async function readOntologyOwnershipInventory(repositoryRoot) {
       maxBuffer: 65536,
     },
   );
-  const sha256 = createHash("sha256")
-    .update(policy)
-    .update(owner)
-    .digest("hex");
-  return {
+  const inventory = {
     sha256,
     modules: JSON.parse(stdout),
     async assertUnchanged() {
-      const currentPolicy = await readFile(
-        join(repositoryRoot, "policy", "activation.ttl"),
-      );
-      const currentOwner = await readFile(
-        join(repositoryRoot, "scripts", "ontology_policy", "modules.py"),
-      );
-      if (
-        createHash("sha256")
-          .update(currentPolicy)
-          .update(currentOwner)
-          .digest("hex") !== sha256
-      )
+      if ((await ownershipIdentity(repositoryRoot)) !== sha256)
         throw new Error("Ownership policy changed during generation.");
     },
   };
+  await inventory.assertUnchanged();
+  return inventory;
 }

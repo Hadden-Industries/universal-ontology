@@ -17,6 +17,8 @@ from ontology_policy.publication import (  # noqa: E402
     check_publication_gate,
     check_repository_publication,
 )
+from ontology_policy.snapshots import ModuleSource  # noqa: E402
+from rdflib import Graph  # noqa: E402
 
 MODULE = "https://haddenindustries.com/ontology/policy/activation/core"
 
@@ -69,9 +71,11 @@ class PublicationGateTest(unittest.TestCase):
 
     def gate(self, **overrides):
         arguments = dict(
-            repository=self.root,
             report_directory=self.reports,
-            active_artifacts=self.active,
+            active_sources=tuple(
+                self.fixture_source(module, path)
+                for module, path in self.active.items()
+            ),
             policy_identity="sha256:policy",
             authority_identities=(("iana-media-types", "sha256:auth"),),
             lock_identity="sha256:lock",
@@ -79,6 +83,15 @@ class PublicationGateTest(unittest.TestCase):
         )
         arguments.update(overrides)
         return check_publication_gate(**arguments)
+
+    def fixture_source(self, module, path):
+        source = self.root / path
+        return ModuleSource(
+            SimpleNamespace(iri=module),
+            path,
+            source.read_bytes() if source.is_file() else b"",
+            Graph(),
+        )
 
     def test_a_current_qualifying_receipt_with_matching_bytes_passes(self):
         verdict = self.gate()
@@ -121,6 +134,17 @@ class PublicationGateTest(unittest.TestCase):
         with self.assertRaisesRegex(PublicationRefusal, "extended"):
             self.gate()
 
+    def test_receipt_must_cover_the_exact_unique_active_set(self):
+        core = self.receipt["modules"][0]
+        self.receipt["modules"] = [core, core]
+        self.write_receipt()
+        with self.assertRaisesRegex(PublicationRefusal, "unique"):
+            self.gate()
+        self.receipt["modules"] = [core, {**core, "module": MODULE + "-extra"}]
+        self.write_receipt()
+        with self.assertRaisesRegex(PublicationRefusal, "different active module set"):
+            self.gate()
+
     def test_mismatched_derived_output_is_refused(self):
         (self.root / "dist" / "universal" / "core" / "20260714").write_bytes(
             b"<rdf/>stale-dist"
@@ -157,6 +181,10 @@ class PublicationGateTest(unittest.TestCase):
                 "ontology_policy.publication.load_owned_modules", return_value=[module]
             ) as modules,
             patch(
+                "ontology_policy.publication.read_activated_module",
+                return_value=self.fixture_source(MODULE, self.active[MODULE]),
+            ) as snapshot,
+            patch(
                 "ontology_policy.validation.required_authorities",
                 return_value=["iana-media-types"],
             ),
@@ -184,6 +212,7 @@ class PublicationGateTest(unittest.TestCase):
             )
             policy.assert_called_with(self.root / "policy")
             modules.assert_called_with(self.root / "policy")
+            snapshot.assert_called_with(module, self.root)
             authorities.assert_called_with(
                 self.root / "policy" / "authorities", ["iana-media-types"]
             )

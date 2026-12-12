@@ -206,6 +206,17 @@ sys.meta_path.insert(0, RegistryOnlyImports())
                          join(fixture, 'scripts', 'ontology_run_purpose.py'));
                 await cp(join(repository, 'policy', 'activation.ttl'),
                          join(fixture, 'policy', 'activation.ttl'));
+                for (const member of [
+                    'universal/core/20260912',
+                    'universal/extended/20260912',
+                    'universal/reference-data/20260912',
+                    'iso/31073/ed-1/20260912',
+                    'iso-iec/11179/-3/ed-4/20260912',
+                ]) {
+                    const target = join(fixture, 'src', member);
+                    await mkdir(join(target, '..'), {recursive: true});
+                    await cp(join(repository, 'src', member), target);
+                }
                 await symlink(join(repository, '.venv'), join(fixture, '.venv'),
                               process.platform === 'win32' ? 'junction' : 'dir');
                 for (const relative of ['policy/activation.ttl', 'scripts/ontology_policy/modules.py']) {
@@ -216,6 +227,9 @@ sys.meta_path.insert(0, RegistryOnlyImports())
                     await assert.rejects(inventory.assertUnchanged(),
                                          /Ownership policy changed during generation/);
                 }
+                await appendFile(join(fixture, 'src/universal/core/20260912'), '\\n');
+                await assert.rejects(readOntologyOwnershipInventory(fixture),
+                                     /no longer matches the activation record/);
             } finally {
                 await rm(fixture, {recursive: true, force: true});
             }

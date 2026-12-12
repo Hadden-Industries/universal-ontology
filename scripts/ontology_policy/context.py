@@ -11,7 +11,7 @@ from rdflib import OWL, RDF, Graph, Literal, URIRef
 
 from .changes import ChangeKind, classify_changes, deleted_subject_referrers
 from .namespaces import UOC, UOP
-from .snapshots import ModuleSource, owned_subjects
+from .snapshots import ModuleSource, module_ontology_headers, owned_subjects
 
 ENTITY_KINDS = (
     OWL.Class,
@@ -44,13 +44,14 @@ def reject_context_impersonation(source: ModuleSource) -> None:
 
 
 def module_version_iri(source: ModuleSource):
-    """The owl:versionIRI of the module's own header, if declared."""
-    for header in source.graph.subjects(RDF.type, OWL.Ontology):
-        if isinstance(header, URIRef) and str(header).rstrip("/") == str(
-            source.module.ontology_iri
-        ).rstrip("/"):
-            return source.graph.value(header, OWL.versionIRI)
-    return None
+    """Return the version IRI only when the module declares a unique identity."""
+    headers = module_ontology_headers(source)
+    if len(headers) != 1:
+        return None
+    versions = list(source.graph.objects(headers[0], OWL.versionIRI))
+    return (
+        versions[0] if len(versions) == 1 and isinstance(versions[0], URIRef) else None
+    )
 
 
 def require_coherent_import_pins(sources: list[ModuleSource]) -> None:
@@ -60,22 +61,25 @@ def require_coherent_import_pins(sources: list[ModuleSource]) -> None:
     pin is a context error, never a silent substitution.
     """
     versions = {
-        str(source.module.ontology_iri).rstrip("/"): module_version_iri(source)
+        str(source.module.ontology_iri).removesuffix("/"): module_version_iri(source)
         for source in sources
     }
     for source in sources:
         for header in source.graph.subjects(RDF.type, OWL.Ontology):
             for target in source.graph.objects(header, OWL.imports):
-                for ontology, version in versions.items():
-                    if (
-                        str(target).rstrip("/").startswith(ontology)
-                        and str(target).rstrip("/") != ontology
-                    ):
-                        if version is None or str(target) != str(version):
-                            raise ContextError(
-                                f"{source.locator}: owl:imports {target} does not match the version in this set "
-                                f"({version}); replace the dependant or the pin, never substitute silently."
-                            )
+                if not isinstance(target, URIRef):
+                    continue
+                iri = str(target).removesuffix("/")
+                # The final path component identifies a version only for the
+                # corresponding ontology, even when sibling names share text.
+                ontology = iri if iri in versions else iri.rpartition("/")[0]
+                if ontology in versions and (
+                    iri == ontology or target != versions[ontology]
+                ):
+                    raise ContextError(
+                        f"{source.locator}: owl:imports {target} does not match the version in this set "
+                        f"({versions[ontology]}); use the exact dated import pin."
+                    )
 
 
 def build_validation_graph(
