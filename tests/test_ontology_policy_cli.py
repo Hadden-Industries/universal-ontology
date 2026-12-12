@@ -1,6 +1,7 @@
 """The retained operational command routes --purpose runs to the SHACL policy with the documented status contract."""
 
 import dataclasses
+import hashlib
 import subprocess
 import sys
 import unittest
@@ -215,6 +216,8 @@ class SourceAssemblyTest(unittest.TestCase):
             ),
             (str(core.ontology_iri), False),
             (str(core.ontology_iri) + "20260714", False),
+            (str(core.ontology_iri) + "20260714?format=application/rdf+xml", False),
+            (str(core.ontology_iri) + "20260714#rdf/xml", False),
         ):
             content = f"""
                 <{extended.ontology_iri}> a <http://www.w3.org/2002/07/owl#Ontology> ;
@@ -227,6 +230,38 @@ class SourceAssemblyTest(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(ContextError, "does not match"):
                         require_coherent_import_pins([core_source, dependant])
+        literal_import = f"""
+            <{extended.ontology_iri}> a <http://www.w3.org/2002/07/owl#Ontology> ;
+                <http://www.w3.org/2002/07/owl#imports> "{core.ontology_iri}20260714" .
+        """
+        dependant = parse_module_bytes(extended, "fixture.ttl", literal_import.encode())
+        with self.assertRaisesRegex(ContextError, "IRI"):
+            require_coherent_import_pins([core_source, dependant])
+
+    def test_correct_dated_path_and_digest_do_not_hide_wrong_authored_version(self):
+        core = self.modules[0]
+        path = core.active_artifact_path
+        edited = (
+            (REPOSITORY_ROOT / path)
+            .read_bytes()
+            .replace(
+                str(core.active_version_iri).encode(),
+                b"https://haddenindustries.com/ontology/universal/core/20260714",
+            )
+        )
+        matching_digest = "sha256:" + hashlib.sha256(edited).hexdigest()
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            source = root / path
+            source.parent.mkdir(parents=True)
+            source.write_bytes(edited)
+            with self.assertRaisesRegex(ContextError, "exact version IRI"):
+                assemble_sources(
+                    RunPurpose.LATEST_ACTIVE,
+                    [],
+                    (dataclasses.replace(core, active_content_digest=matching_digest),),
+                    root,
+                )
 
     def test_draft_passes_merge_identical_documents_and_split_differing_ones(self):
         """A range that touches a working file and its promoted artifact validates each distinct document once."""

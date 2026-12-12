@@ -1,15 +1,32 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
 const ownershipInputs = [
   "policy/activation.ttl",
+  "scripts/ontology_run_purpose.py",
+  "scripts/ontology_policy/__init__.py",
   "scripts/ontology_policy/modules.py",
   "scripts/ontology_policy/namespaces.py",
   "scripts/ontology_policy/snapshots.py",
 ];
+
+async function assertActiveArtifactsUnchanged(repositoryRoot, modules) {
+  for (const { activeArtifactPath, activeContentDigest } of modules) {
+    const hash = createHash("sha256");
+    for await (const chunk of createReadStream(
+      join(repositoryRoot, activeArtifactPath),
+    ))
+      hash.update(chunk);
+    if (`sha256:${hash.digest("hex")}` !== activeContentDigest)
+      throw new Error(
+        `Active artifact changed during generation: ${activeArtifactPath}`,
+      );
+  }
+}
 
 async function ownershipIdentity(repositoryRoot) {
   const hash = createHash("sha256");
@@ -56,14 +73,23 @@ export async function readOntologyOwnershipInventory(repositoryRoot) {
       maxBuffer: 65536,
     },
   );
+  const modules = Object.freeze(
+    JSON.parse(stdout).map((module) =>
+      Object.freeze({
+        ...module,
+        ownedNamespaces: Object.freeze(module.ownedNamespaces),
+      }),
+    ),
+  );
   const inventory = {
     sha256,
-    modules: JSON.parse(stdout),
+    modules,
     async assertUnchanged() {
       if ((await ownershipIdentity(repositoryRoot)) !== sha256)
         throw new Error("Ownership policy changed during generation.");
+      await assertActiveArtifactsUnchanged(repositoryRoot, modules);
     },
   };
   await inventory.assertUnchanged();
-  return inventory;
+  return Object.freeze(inventory);
 }

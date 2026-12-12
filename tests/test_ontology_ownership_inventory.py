@@ -63,6 +63,8 @@ assert not any('ontology_policy.' + name in sys.modules for name in
         # A fresh interpreter cannot hide forbidden imports in sys.modules.
         guard = """
 import sys
+from pathlib import Path
+Path('../ownership-guard-ran').touch()
 class RegistryOnlyImports:
     def find_spec(self, fullname, path=None, target=None):
         if fullname == 'pyshacl' or fullname.startswith('pyshacl.') or fullname in (
@@ -74,13 +76,44 @@ sys.meta_path.insert(0, RegistryOnlyImports())
 """
         script = """
             const { readOntologyOwnershipInventory } = await import(process.argv[1]);
-            const inventory = await readOntologyOwnershipInventory(process.argv[2]);
+            const repository = process.argv[2];
+            const fixture = process.argv[3];
+            const guard = process.argv[4];
+            const { cp, mkdir, writeFile, readFile, symlink, access, appendFile } =
+                await import('node:fs/promises');
+            const { join, dirname } = await import('node:path');
+            const assert = (await import('node:assert/strict')).default;
+            const module = join(fixture, 'scripts', 'ontology_policy', 'modules.py');
+            await cp(join(repository, 'scripts', 'ontology_policy'),
+                     dirname(module), {recursive: true});
+            await cp(join(repository, 'scripts', 'ontology_run_purpose.py'),
+                     join(fixture, 'scripts', 'ontology_run_purpose.py'));
+            const packageInit = join(dirname(module), '__init__.py');
+            await writeFile(packageInit, guard + await readFile(packageInit, 'utf8'));
+            await mkdir(join(fixture, 'policy'));
+            await cp(join(repository, 'policy', 'activation.ttl'), join(fixture, 'policy', 'activation.ttl'));
+            for (const member of [
+                'universal/core/20260912',
+                'universal/extended/20260912',
+                'universal/reference-data/20260912',
+                'iso/31073/ed-1/20260912',
+                'iso-iec/11179/-3/ed-4/20260912',
+            ]) {
+                const target = join(fixture, 'src', member);
+                await mkdir(dirname(target), {recursive: true});
+                await cp(join(repository, 'src', member), target);
+            }
+            await symlink(join(repository, '.venv'), join(fixture, '.venv'),
+                          process.platform === 'win32' ? 'junction' : 'dir');
+            const inventory = await readOntologyOwnershipInventory(fixture);
             await inventory.assertUnchanged();
+            await access(join(fixture, 'ownership-guard-ran'));
+            await appendFile(module, '\\nimport ontology_policy.validation\\n');
+            await assert.rejects(readOntologyOwnershipInventory(fixture),
+                                 /Ownership bridge imported ontology_policy.validation/);
             process.stdout.write(JSON.stringify(inventory.modules));
         """
         with tempfile.TemporaryDirectory(prefix="uo-registry-imports-") as directory:
-            Path(directory, "sitecustomize.py").write_text(guard, encoding="utf-8")
-            environment = dict(os.environ, PYTHONPATH=directory)
             result = subprocess.run(
                 [
                     "node",
@@ -89,9 +122,10 @@ sys.meta_path.insert(0, RegistryOnlyImports())
                     script,
                     OWNERSHIP_BRIDGE.as_uri(),
                     str(REPOSITORY_ROOT),
+                    directory,
+                    guard,
                 ],
                 cwd=directory,
-                env=environment,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -227,7 +261,10 @@ sys.meta_path.insert(0, RegistryOnlyImports())
                     await assert.rejects(inventory.assertUnchanged(),
                                          /Ownership policy changed during generation/);
                 }
+                const active = await readOntologyOwnershipInventory(fixture);
                 await appendFile(join(fixture, 'src/universal/core/20260912'), '\\n');
+                await assert.rejects(active.assertUnchanged(),
+                                     /Active artifact changed during generation/);
                 await assert.rejects(readOntologyOwnershipInventory(fixture),
                                      /no longer matches the activation record/);
             } finally {

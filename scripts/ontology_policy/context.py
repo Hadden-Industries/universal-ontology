@@ -6,6 +6,8 @@ that uses that namespace is rejected as impersonation before any rule runs.
 
 from __future__ import annotations
 
+from urllib.parse import urlsplit, urlunsplit
+
 from ontology_run_purpose import RunPurpose
 from rdflib import OWL, RDF, Graph, Literal, URIRef
 
@@ -68,8 +70,13 @@ def require_coherent_import_pins(sources: list[ModuleSource]) -> None:
         for header in source.graph.subjects(RDF.type, OWL.Ontology):
             for target in source.graph.objects(header, OWL.imports):
                 if not isinstance(target, URIRef):
-                    continue
-                iri = str(target).removesuffix("/")
+                    raise ContextError(
+                        f"{source.locator}: owl:imports requires an IRI target."
+                    )
+                parts = urlsplit(str(target))
+                iri = urlunsplit(
+                    (parts.scheme, parts.netloc, parts.path.removesuffix("/"), "", "")
+                )
                 # The final path component identifies a version only for the
                 # corresponding ontology, even when sibling names share text.
                 ontology = iri if iri in versions else iri.rpartition("/")[0]
