@@ -213,3 +213,109 @@ test("an arbitrary document at a historical filename retains standard annotation
     document.close();
   }
 });
+
+test("direct and artifact context retain the same declared ISO/IEC label roles", async () => {
+  const series = "iso-iec/11179/-3/ed-4";
+  const versionTag = "20260610";
+  const source = await readFile(
+    new URL(`../../../src/${series}/${versionTag}`, import.meta.url),
+  );
+  const entityIdentifier = {
+    identifierKind: "entity_iri",
+    identifierValue: `https://haddenindustries.com/ontology/${series}/RegistrationState_previous_state`,
+  };
+  const release = await createInMemoryOntologyReleaseArtifact({
+    ontologyArtifactFamilyId: series,
+    versionTag,
+    transformSource: () => source.toString("utf8"),
+  });
+  const query = createNodeOntologyQueryModule(
+    createInMemoryOntologyQueryArtifactRepositoryFixture([release]),
+  );
+  const direct = await loadOntologyDocument({
+    bytes: source,
+    documentIRI: "file:///arbitrary/location",
+    format: "rdfxml",
+    parsingMode: "compatible",
+  });
+  try {
+    const artifact = await query.getOntologyEntityContext({
+      entityIdentifier,
+      rootSnapshotId: release.catalogRelease.snapshotId,
+      graphSelection: "source_graph",
+      depth: 0,
+    });
+    const raw = direct.getContext({ entityIdentifier, depth: 0 });
+    const labels = ({ context }) =>
+      context.nodes[0].labels
+        .map(({ predicateIri, object }) => [predicateIri, object.value])
+        .sort();
+    expect(labels(artifact)).toEqual([
+      [title, "Previous State"],
+      ["http://www.w3.org/2000/01/rdf-schema#label", "previous_state"],
+    ]);
+    expect(labels(raw)).toEqual(labels(artifact));
+  } finally {
+    direct.close();
+    await query.close();
+  }
+});
+
+test("historical context and lexical queries retain the same original SKOS definition", async () => {
+  const versionTag = "20260610";
+  const definition = "A lexical witness for a historical snapshot.";
+  const release = await createInMemoryOntologyReleaseArtifact({
+    ontologyArtifactFamilyId: "universal/core",
+    versionTag,
+    transformSource: (source) =>
+      source.replace(/(<skos:definition\b[^>]*>)[^<]*/u, `$1${definition}`),
+  });
+  const query = createNodeOntologyQueryModule(
+    createInMemoryOntologyQueryArtifactRepositoryFixture([release]),
+  );
+  const entityIdentifier = {
+    identifierKind: "entity_iri",
+    identifierValue: "https://example.com/ontology/test/Person",
+  };
+  const ontologyReleaseSelection = {
+    selectionKind: "specified_releases",
+    ontologyReleases: [
+      { ontologyArtifactFamilyId: "universal/core", versionTag },
+    ],
+  };
+  try {
+    const context = await query.getOntologyEntityContext({
+      entityIdentifier,
+      ontologyReleaseSelection,
+      graphSelection: "source_graph",
+      depth: 0,
+    });
+    expect(
+      context.context.nodes[0].definitions.map(({ term }) => term.value),
+    ).toContain(definition);
+    const resolved = await query.resolveOntologyEntity({
+      entityIdentifier,
+      ontologyReleaseSelection,
+      entityDetailLevel: "full",
+    });
+    expect(
+      resolved.ontologyEntities[0].sourceArtifactDescriptions[0].lexicalDefinitionAssertions.map(
+        ({ literalValue }) => literalValue.lexicalForm,
+      ),
+    ).toContain(definition);
+    const page = await query.searchOntologyEntities({
+      queryText: "lexical witness",
+      ontologyReleaseSelection,
+      graphSelection: "source_graph",
+    });
+    expect(
+      page.matches.find(
+        ({ lexicalMatch }) =>
+          lexicalMatch?.matchedOntologyValue?.literalValue?.lexicalForm ===
+          definition,
+      ),
+    ).toBeDefined();
+  } finally {
+    await query.close();
+  }
+});

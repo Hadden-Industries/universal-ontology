@@ -1,4 +1,5 @@
 export {
+  hasOntologyProjectionHistory,
   resolveOntologyProjectionProperties,
   resolveApplicableOntologyProjectionPropertyIris,
   resolveLegacySourceInterpretations,

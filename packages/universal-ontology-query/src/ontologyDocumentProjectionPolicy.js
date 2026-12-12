@@ -1,8 +1,11 @@
 import { OntologyVersionTagSchema } from "./ontologyQuerySchemas.js";
-import { resolveOntologyEvidenceProjectionPolicy } from "universal-ontology-projection-policy";
+import {
+  hasOntologyProjectionHistory,
+  resolveOntologyEvidenceProjectionPolicy,
+} from "universal-ontology-projection-policy";
 
 const uoSeries =
-  /^https:\/\/haddenindustries\.com\/ontology\/(universal\/(?:core|extended|reference-data))\/?$/u;
+  /^https:\/\/haddenindustries\.com\/ontology\/([a-z0-9-]+(?:\/[a-z0-9-]+)*)\/?$/u;
 const skos = "http://www.w3.org/2004/02/skos/core#";
 const rdfs = "http://www.w3.org/2000/01/rdf-schema#";
 
@@ -10,7 +13,11 @@ const rdfs = "http://www.w3.org/2000/01/rdf-schema#";
  * identify the same dated UO series. Physical filenames are never evidence.
  */
 export function documentProjectionPolicy({ ontologyIRI, versionIRI }) {
-  const series = uoSeries.exec(ontologyIRI?.value ?? "")?.[1];
+  const candidate = uoSeries.exec(ontologyIRI?.value ?? "")?.[1];
+  const series =
+    candidate && hasOntologyProjectionHistory(`/${candidate}/`)
+      ? candidate
+      : undefined;
   const prefix = `https://haddenindustries.com/ontology/${series}/`;
   const version = versionIRI?.value?.startsWith(prefix)
     ? versionIRI.value.slice(prefix.length)

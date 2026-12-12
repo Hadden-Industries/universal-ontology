@@ -372,6 +372,13 @@ export const resolveApplicableOntologyProjectionPropertyIris =
 export const resolveLegacySourceInterpretations =
   createLegacySourceInterpretationResolver(fieldPropertyHistory);
 
+/** Whether this exact publication series has a declared field history. */
+export function hasOntologyProjectionHistory(seriesPath) {
+  return fieldPropertyHistory.ontologySeries.some(
+    ({ pathPrefix }) => pathPrefix === seriesPath,
+  );
+}
+
 /**
  * Resolve every applicable evidence role for one verified release path.
  * Standard labels and definitions remain evidence alongside retained historical

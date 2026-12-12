@@ -1,7 +1,7 @@
 import { freezeJsonValueDeeply } from "./jsonValueImmutability.js";
 import {
   resolveApplicableOntologyProjectionPropertyIris,
-  resolveLegacySourceInterpretations,
+  resolveOntologyEvidenceProjectionPolicy,
 } from "universal-ontology-projection-policy";
 import {
   AbsoluteIriSchema,
@@ -483,20 +483,14 @@ export function createOntologyReleaseQueryIndex({
       "preferredLabel",
     ),
   );
-  const definitionPropertyIris = new Set(
-    resolveApplicableOntologyProjectionPropertyIris(
-      sourceArtifactRelativePath,
-      "definition",
-    ),
-  );
+  const { definitionPredicates, legacySources } =
+    resolveOntologyEvidenceProjectionPolicy(sourceArtifactRelativePath);
+  const definitionPropertyIris = new Set(definitionPredicates);
   const creatorPropertyIris = new Set(
     resolveApplicableOntologyProjectionPropertyIris(
       sourceArtifactRelativePath,
       "creator",
     ),
-  );
-  const legacySourceInterpretations = resolveLegacySourceInterpretations(
-    sourceArtifactRelativePath,
   );
   const alternativeLabelPropertyIris = new Set([
     `${SKOS_NAMESPACE_IRI}altLabel`,
@@ -526,7 +520,7 @@ export function createOntologyReleaseQueryIndex({
       scopeNotePropertyIris,
       identifierPropertyIris,
       creatorPropertyIris,
-      legacySourceInterpretations,
+      legacySourceInterpretations: legacySources,
     }),
   );
   const queryIndex = OntologyReleaseQueryIndexSchema.parse({
