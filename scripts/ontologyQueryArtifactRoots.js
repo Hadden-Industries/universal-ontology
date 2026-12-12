@@ -8,6 +8,7 @@ import {
   sep,
 } from "node:path";
 import { fileURLToPath } from "node:url";
+import { assertOntologyQueryPublicationAllowed } from "./ontologyQueryPublicationOwnership.js";
 
 const LOCAL_ONTOLOGY_QUERY_ARTIFACT_DIRECTORY = "query-artifacts";
 export const LOCAL_ONTOLOGY_QUERY_ARTIFACT_ROOT = `${LOCAL_ONTOLOGY_QUERY_ARTIFACT_DIRECTORY}/v1`;
@@ -73,9 +74,12 @@ async function assertSeparateTrees(
  */
 export async function assertLocalOntologyQueryDestination({
   outputDirectory,
-  repositoryRoot: root = repositoryRoot,
-  sourceDirectory = resolve(root, "src"),
+  repositoryRoot: suppliedRoot,
+  sourceDirectory,
+  checkPublicationOwnership = true,
 }) {
+  const root = suppliedRoot ?? repositoryRoot;
+  sourceDirectory ??= resolve(root, "src");
   await assertSeparateTrees(
     outputDirectory,
     resolve(root, "dist"),
@@ -102,13 +106,21 @@ export async function assertLocalOntologyQueryDestination({
       websiteSource,
       "Local query output must be separate from the website source tree.",
     );
+  if (checkPublicationOwnership)
+    await assertOntologyQueryPublicationAllowed({
+      producer: "local",
+      outputDirectory,
+      repositoryRoot: suppliedRoot,
+    });
 }
 
 /** Website overrides must preserve the repository's enriched local tree. */
 export async function assertPublicOntologyOutputDestination({
   outputDirectory,
-  repositoryRoot: root = repositoryRoot,
+  repositoryRoot: suppliedRoot,
+  sourceDirectory,
 }) {
+  const root = suppliedRoot ?? repositoryRoot;
   // The lexical parent protects every local profile; each established profile
   // also needs its own physical comparison when it redirects outside the parent.
   for (const localPath of [
@@ -121,4 +133,10 @@ export async function assertPublicOntologyOutputDestination({
       resolve(root, localPath),
       "Website output must be separate from the local query artifact tree.",
     );
+  await assertOntologyQueryPublicationAllowed({
+    producer: "website",
+    outputDirectory,
+    repositoryRoot: suppliedRoot,
+    sourceDirectory,
+  });
 }

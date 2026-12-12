@@ -6,9 +6,11 @@ import {
   mkdtemp,
   mkdir,
   readFile,
+  realpath,
   rename,
   rm,
   stat,
+  symlink,
   utimes,
   writeFile,
 } from "node:fs/promises";
@@ -188,6 +190,207 @@ async function runViteBuild(fixture, failure, reportDirectory) {
     { cwd: process.cwd() },
   );
 }
+
+async function runViteConfiguration(
+  fixture,
+  {
+    preserveSymlinks = false,
+    outputOverride,
+    configureOnly = false,
+    serve = false,
+  } = {},
+) {
+  const runner = join(fixture.root, "run-vite-config-regression.mjs");
+  await writeFile(
+    runner,
+    `
+    const { build, createServer, resolveConfig } = await import(process.argv[2]);
+    const { createWebsiteConfig } = await import(process.argv[3]);
+    const { fixture, preserveSymlinks, outputOverride, configureOnly, serve } = JSON.parse(process.argv[4]);
+    const config = await createWebsiteConfig({command:serve?'serve':'build',mode:serve?'development':'production',repositoryDirectory:fixture.root,...fixture});
+    const selected = {...config, configFile:false, logLevel:'silent',resolve:{preserveSymlinks},build:{...config.build,...(outputOverride?{outDir:outputOverride}:{})}};
+    if(serve) {
+      const server=await createServer({...selected,server:{host:'127.0.0.1',port:0}});
+      try {
+        await server.listen();
+        const origin='http://127.0.0.1:'+server.httpServer.address().port+'/ontology';
+        const results={};
+        for(const [name,path] of [['external','/external/kept.rdf'],['projection','/projection/field-property-history.v1.json']]) {
+          const response=await fetch(origin+path);
+          results[name]={status:response.status,bytes:Buffer.from(await response.arrayBuffer()).toString('base64')};
+        }
+        console.log(JSON.stringify(results));
+      } finally {await server.close();}
+    } else if(configureOnly) {
+      const resolved=await resolveConfig(selected,'build','production');
+      console.log(JSON.stringify({outputDirectory:resolved.build.outDir}));
+    }
+    else await build(selected);
+  `,
+  );
+  return execFileAsync(
+    process.execPath,
+    [
+      runner,
+      import.meta.resolve("vite"),
+      new URL("../../scripts/build/createWebsiteConfig.js", import.meta.url)
+        .href,
+      JSON.stringify({
+        fixture,
+        preserveSymlinks,
+        outputOverride,
+        configureOnly,
+        serve,
+      }),
+    ],
+    { cwd: process.cwd() },
+  );
+}
+
+test.each([false, true])(
+  "real Vite builds catalogued source aliases with preserveSymlinks=%s",
+  async (preserveSymlinks) => {
+    const fixture = await createWebsiteFixture();
+    const alias = join(fixture.root, "source-alias");
+    try {
+      await addFullOntologyFixture(fixture.sourceDirectory);
+      await put(
+        fixture.root,
+        "core/catalog-v001.xml",
+        `<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog"><uri name="https://haddenindustries.com/ontology/iso/example/20260713" uri="../src/iso/example/20260713"/></catalog>`,
+      );
+      await symlink(
+        fixture.sourceDirectory,
+        alias,
+        process.platform === "win32" ? "junction" : "dir",
+      );
+      await runViteConfiguration(
+        { ...fixture, sourceDirectory: alias },
+        { preserveSymlinks },
+      );
+      await expectExisting(fixture.outputDirectory, [
+        "ontology.html",
+        "external/kept.rdf",
+        "iso/example/20260714-full",
+        "query/v1/catalog.json",
+      ]);
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  },
+);
+
+test("static serving respects Vite's selected source drive spelling", async () => {
+  const fixture = await createWebsiteFixture();
+  try {
+    const sourceDirectory =
+      process.platform === "win32"
+        ? fixture.sourceDirectory.replace(/^[A-Z]:/u, (drive) =>
+            drive.toLowerCase(),
+          )
+        : fixture.sourceDirectory;
+    const { stdout } = await runViteConfiguration(
+      { ...fixture, sourceDirectory },
+      { serve: true },
+    );
+    const responses = JSON.parse(stdout.trim().split("\n").at(-1));
+    expect(responses.external.status).toBe(200);
+    expect(Buffer.from(responses.external.bytes, "base64")).toEqual(
+      Buffer.from([0, 255, 1]),
+    );
+    expect(responses.projection.status).toBe(200);
+    expect(Buffer.from(responses.projection.bytes, "base64")).toEqual(
+      await readFile(
+        new URL(
+          import.meta
+            .resolve("universal-ontology-projection-policy/field-property-history.v1.json"),
+        ),
+      ),
+    );
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test.each(["release-worK", "release-work/NotCreated"])(
+  "Vite refuses a different physical or unresolved output: %s",
+  async (destination) => {
+    const fixture = await createWebsiteFixture();
+    try {
+      const outputDirectory = join(fixture.root, "release-work");
+      await mkdir(outputDirectory);
+      await put(outputDirectory, "sentinel.txt", "retained output");
+      const receipt = join(
+        fixture.root,
+        ".sdlc/runtime/policy-reports/full-ontology-build.json",
+      );
+      await put(
+        fixture.root,
+        ".sdlc/runtime/policy-reports/full-ontology-build.json",
+        "retained receipt",
+      );
+      await expect(
+        runViteConfiguration(
+          { ...fixture, outputDirectory },
+          {
+            configureOnly: true,
+            outputOverride: join(fixture.root, destination),
+          },
+        ),
+      ).rejects.toThrow(/output override/iu);
+      expect(await readFile(receipt, "utf8")).toBe("retained receipt");
+      expect(
+        await readFile(join(outputDirectory, "sentinel.txt"), "utf8"),
+      ).toBe("retained output");
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  },
+);
+
+test("Vite accepts an output alias that names the selected existing directory", async () => {
+  const fixture = await createWebsiteFixture();
+  const alias = join(fixture.root, "output-alias");
+  try {
+    await symlink(
+      fixture.outputDirectory,
+      alias,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const { stdout } = await runViteConfiguration(fixture, {
+      configureOnly: true,
+      outputOverride: alias,
+    });
+    expect(JSON.parse(stdout.trim().split("\n").at(-1)).outputDirectory).toBe(
+      await realpath(fixture.outputDirectory),
+    );
+    expect(
+      await readFile(join(fixture.outputDirectory, "sentinel.txt"), "utf8"),
+    ).toBe("preserve me");
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("Vite preserves the exact unresolved output suffix", async () => {
+  const fixture = await createWebsiteFixture();
+  try {
+    await mkdir(join(fixture.root, "release-work"));
+    const selected = join(fixture.root, "release-work/New");
+    await expect(
+      runViteConfiguration(
+        { ...fixture, outputDirectory: selected },
+        {
+          configureOnly: true,
+          outputOverride: join(fixture.root, "release-work/new"),
+        },
+      ),
+    ).rejects.toThrow(/output override/iu);
+    await expectMissing(fixture.root, ["release-work/New", "release-work/new"]);
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
 
 test.each(["local-first", "website-first"])(
   "isolates real website and enriched local catalogs in %s order",
@@ -402,6 +605,15 @@ test("factory-selected custom source and output roots keep every website writer 
   const outputDirectory = join(fixture.root, "preview");
   try {
     await rename(fixture.sourceDirectory, sourceDirectory);
+    await addFullOntologyFixture(sourceDirectory);
+    await put(
+      fixture.root,
+      "core/catalog-v001.xml",
+      `<?xml version="1.0"?>
+<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog">
+  <uri name="https://haddenindustries.com/ontology/iso/example/20260713" uri="../custom-website-sources/iso/example/20260713"/>
+</catalog>`,
+    );
     await runViteBuild({
       ...fixture,
       sourceDirectory:
@@ -417,6 +629,7 @@ test("factory-selected custom source and output roots keep every website writer 
       "universal/core/20260101",
       "universal/core/20260101.jsonld",
       "projection/field-property-history.v1.json",
+      "iso/example/20260714-full",
     ]);
     expect(
       await readFile(join(fixture.outputDirectory, "sentinel.txt"), "utf8"),

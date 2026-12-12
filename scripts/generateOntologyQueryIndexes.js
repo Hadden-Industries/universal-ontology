@@ -6,6 +6,10 @@ import { parseArgs } from "node:util";
 import { readOntologySourceCatalog } from "./build/readOntologySourceCatalog.js";
 import { readOntologyOwnershipInventory } from "./build/readOntologyOwnershipInventory.js";
 import {
+  beginOntologyQueryPublication,
+  releaseOntologyQueryPublication,
+} from "./ontologyQueryPublicationOwnership.js";
+import {
   assertLocalOntologyQueryDestination,
   LOCAL_ONTOLOGY_QUERY_ARTIFACT_ROOT,
 } from "./ontologyQueryArtifactRoots.js";
@@ -130,26 +134,40 @@ export async function generateOntologyQueryIndexes({
       outputDirectory: resolveOutputPath(outputDirectory, relativePath),
       repositoryRoot,
       sourceDirectory,
+      checkPublicationOwnership: false,
     });
 
-  // Every immutable object is made durable before catalog publication. A
-  // failure therefore leaves the preceding catalog complete and queryable.
-  for (const [relativePath, content] of artifactContentsByRelativePath) {
-    if (relativePath === "catalog.json") {
-      continue;
+  const publication = await beginOntologyQueryPublication({
+    producer: "local",
+    outputDirectory,
+    repositoryRoot,
+  });
+  let primary;
+  try {
+    // Every immutable object is made durable before catalog publication. A
+    // failure therefore leaves the preceding catalog complete and queryable.
+    for (const [relativePath, content] of artifactContentsByRelativePath) {
+      if (relativePath === "catalog.json") {
+        continue;
+      }
+
+      await writeImmutableArtifact({
+        outputDirectory,
+        relativePath,
+        content,
+      });
     }
 
-    await writeImmutableArtifact({
-      outputDirectory,
-      relativePath,
-      content,
-    });
+    await assertSourcesUnchanged();
+    await publishCatalogAtomically({ outputDirectory, catalogContent });
+
+    return catalog;
+  } catch (error) {
+    primary = error;
+    throw error;
+  } finally {
+    await releaseOntologyQueryPublication(publication, primary);
   }
-
-  await assertSourcesUnchanged();
-  await publishCatalogAtomically({ outputDirectory, catalogContent });
-
-  return catalog;
 }
 
 function parseCommandLineArguments(arguments_) {

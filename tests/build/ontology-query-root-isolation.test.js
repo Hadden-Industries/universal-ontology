@@ -6,6 +6,7 @@ import {
   readFile,
   readdir,
   realpath,
+  lstat,
   rm,
   symlink,
   writeFile,
@@ -35,7 +36,7 @@ async function nativeFileSymlinksAvailable() {
       )
         throw error;
       console.warn(
-        `Native file-symlink regression unavailable on Windows (${error.code}); explicitly skipped. Junction and hard-link cases remain enabled.`,
+        `Native file symlinks are unavailable on Windows (${error.code}); the native directory-alias fallback will be asserted instead.`,
       );
       return false;
     }
@@ -44,9 +45,7 @@ async function nativeFileSymlinksAvailable() {
   }
 }
 
-const fileSymlinkTest = (await nativeFileSymlinksAvailable())
-  ? test
-  : test.skip;
+const hasNativeFileSymlinks = await nativeFileSymlinksAvailable();
 
 let root;
 beforeEach(async () => {
@@ -293,35 +292,34 @@ test("dangling public directory aliases refuse first local publication", async (
   });
 });
 
-fileSymlinkTest(
-  "a public discovery-file symlink cannot observe local catalog replacement",
-  async () => {
-    const localRoot = join(root, "query-artifacts/v1");
-    await mkdir(localRoot, { recursive: true });
-    await mkdir(join(root, "dist/query/v1"), { recursive: true });
-    await writeFile(
-      join(localRoot, "catalog.json"),
-      "retained local discovery",
-    );
+test("available native discovery aliases cannot observe local catalog replacement", async () => {
+  const localRoot = join(root, "query-artifacts/v1");
+  await mkdir(localRoot, { recursive: true });
+  await mkdir(join(root, "dist/query"), { recursive: true });
+  await writeFile(join(localRoot, "catalog.json"), "retained local discovery");
+  if (hasNativeFileSymlinks) {
+    await mkdir(join(root, "dist/query/v1"));
     await symlink(
       join(localRoot, "catalog.json"),
       join(root, "dist/query/v1/catalog.json"),
       "file",
     );
-    await expect(
-      generateOntologyQueryIndexes({
-        repositoryRoot: root,
-        sourceDirectory: join(root, "src"),
-        outputDirectory: localRoot,
-        workerCount: 1,
-      }),
-    ).rejects.toThrow(/public.*tree/iu);
-    expect(await readFile(join(localRoot, "catalog.json"), "utf8")).toBe(
-      "retained local discovery",
-    );
-    expect(await readdir(localRoot)).toEqual(["catalog.json"]);
-  },
-);
+  } else {
+    await symlink(localRoot, join(root, "dist/query/v1"), "junction");
+  }
+  await expect(
+    generateOntologyQueryIndexes({
+      repositoryRoot: root,
+      sourceDirectory: join(root, "src"),
+      outputDirectory: localRoot,
+      workerCount: 1,
+    }),
+  ).rejects.toThrow(/public.*tree/iu);
+  expect(await readFile(join(localRoot, "catalog.json"), "utf8")).toBe(
+    "retained local discovery",
+  );
+  expect(await readdir(localRoot)).toEqual(["catalog.json"]);
+});
 
 test.each([true, false])(
   "the actual custom source tree is protected (repository root supplied: %s)",
@@ -504,23 +502,20 @@ test("per-artifact checks protect default website sources while reading another 
   expect(await readdir(outputDirectory)).toEqual(["releases"]);
 });
 
-(process.platform === "win32" ? test : test.skip)(
-  "Vite accepts equivalent Windows source-root spelling",
-  async () => {
-    const config = await createWebsiteConfig({
-      command: "build",
-      mode: "production",
-      repositoryDirectory: root,
-      sourceDirectory: join(root, "SRC"),
-    });
-    const resolved = await resolveConfig(
-      { ...config, configFile: false },
-      "build",
-      "production",
-    );
-    expect(relative(await realpath(join(root, "src")), resolved.root)).toBe("");
-  },
-);
+test("Vite source-root identity follows the host filesystem", async () => {
+  const config = await createWebsiteConfig({
+    command: "build",
+    mode: "production",
+    repositoryDirectory: root,
+    sourceDirectory: join(root, process.platform === "win32" ? "SRC" : "src"),
+  });
+  const resolved = await resolveConfig(
+    { ...config, configFile: false },
+    "build",
+    "production",
+  );
+  expect(relative(await realpath(join(root, "src")), resolved.root)).toBe("");
+});
 
 test.each([false, true])(
   "factory source aliases follow Vite preserveSymlinks=%s semantics",
@@ -542,16 +537,17 @@ test.each([false, true])(
       "build",
       "production",
     );
-    expect(
-      relative(preserveSymlinks ? alias : await realpath(alias), resolved.root),
-    ).toBe("");
+    expect(relative(await realpath(alias), await realpath(resolved.root))).toBe(
+      "",
+    );
   },
 );
 
-test("preserved symlink roots cannot introduce a late source override", async () => {
+test("preserved symlink roots cannot select a different source tree", async () => {
   const alias = join(root, "source-alias");
+  await cp(join(root, "src"), join(root, "other-sources"), { recursive: true });
   await symlink(
-    join(root, "src"),
+    join(root, "other-sources"),
     alias,
     process.platform === "win32" ? "junction" : "dir",
   );
@@ -567,6 +563,54 @@ test("preserved symlink roots cannot introduce a late source override", async ()
         configFile: false,
         root: alias,
         resolve: { preserveSymlinks: true },
+      },
+      "build",
+      "production",
+    ),
+  ).rejects.toThrow(/output override/iu);
+});
+
+test("Windows Unicode folding cannot admit a missing output override", async () => {
+  const outputDirectory = join(root, "release-work");
+  const differentDirectory = join(root, "release-wor\u212a");
+  await mkdir(outputDirectory);
+  await expect(lstat(differentDirectory)).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  const config = await createWebsiteConfig({
+    command: "build",
+    mode: "production",
+    repositoryDirectory: root,
+    outputDirectory,
+  });
+  await expect(
+    resolveConfig(
+      {
+        ...config,
+        configFile: false,
+        build: { ...config.build, outDir: differentDirectory },
+      },
+      "build",
+      "production",
+    ),
+  ).rejects.toThrow(/output override/iu);
+});
+
+test("unresolved output components must match the factory spelling exactly", async () => {
+  const outputDirectory = join(root, "future-release");
+  const differentDirectory = join(root, "FUTURE-RELEASE");
+  const config = await createWebsiteConfig({
+    command: "build",
+    mode: "production",
+    repositoryDirectory: root,
+    outputDirectory,
+  });
+  await expect(
+    resolveConfig(
+      {
+        ...config,
+        configFile: false,
+        build: { ...config.build, outDir: differentDirectory },
       },
       "build",
       "production",

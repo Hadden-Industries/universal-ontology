@@ -200,6 +200,14 @@ The repository `npm run serve:mcp-stdio` launcher selects this absolute local ro
 The separately distributed executable retains its HTTP default and relative `dist/query/v1` filesystem fallback.
 An active-publication query requires ownership-policy evidence; a public catalog without that evidence reports `QUERY_CAPABILITY_UNAVAILABLE` instead of claiming no active release.
 
+Website and local publication record their selected trees privately under `.sdlc/runtime/ontology-query-publications/`.
+Those derived ownership records keep explicit custom roots separate without changing public artifacts or the version-2 catalog.
+Admission refuses overlapping producers and fails promptly when another admission or same-tree writer is active; disjoint admitted trees can proceed independently.
+Normal completion and failure release only the current writer's active token.
+Other producers retain their own locks and receipt recovery evidence.
+After forced termination, inspect the recorded producer/process and retained output before removing any proven-abandoned lock; unknown or changed ownership evidence is retained.
+The producer assignment remains after failure, so an opposite producer must use an independent root unless the existing output and its ownership record receive an explicit cleanup disposition.
+
 ## Local runner configuration
 
 The local security boundary is intentionally narrow.

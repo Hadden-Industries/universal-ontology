@@ -7,6 +7,14 @@ import { viteStaticCopy } from "vite-plugin-static-copy";
 import { inventorySourceTree } from "./sourceInventory.js";
 import { assertPublicOntologyOutputDestination } from "../ontologyQueryArtifactRoots.js";
 import {
+  beginOntologyQueryPublication,
+  releaseOntologyQueryPublication,
+} from "../ontologyQueryPublicationOwnership.js";
+import {
+  inspectOntologyPublicationPath,
+  sameOntologyPublicationPath,
+} from "../ontologyPublicationPathIdentity.js";
+import {
   createContentAwareStaticCopyTargets,
   globalHeadPlugin,
   ontologyAssetsPlugin,
@@ -20,9 +28,9 @@ function pageName(sourceDirectory, htmlPath) {
 }
 
 /** Bind every website writer to the selected source and output directories.
- * Custom destinations belong in these arguments. Late Vite root/outDir or
- * Rolldown dir/file overrides are refused because independently captured copy,
- * full-ontology and preservation writers must share one publication boundary.
+ * Custom destinations belong in these arguments. Vite retains their native
+ * targets and any preserved source namespace. Bundler dir/file overrides are
+ * refused before the copy, full-ontology and preservation writers start.
  */
 export async function createWebsiteConfig({
   command,
@@ -39,6 +47,7 @@ export async function createWebsiteConfig({
     await assertPublicOntologyOutputDestination({
       outputDirectory: directory,
       repositoryRoot: repositoryDirectory,
+      sourceDirectory,
     });
     if (
       requireEmptyOutput &&
@@ -50,7 +59,17 @@ export async function createWebsiteConfig({
       );
   }
   await assertOutputDirectory(outputDirectory);
-  const inventory = await inventorySourceTree({ sourceDirectory });
+  const selectedSource = await inspectOntologyPublicationPath(sourceDirectory);
+  const canonicalSourceDirectory = selectedSource.physicalPath;
+  const canonicalOutputDirectory = (
+    await inspectOntologyPublicationPath(outputDirectory)
+  ).physicalPath;
+  const canonicalRepositoryDirectory = (
+    await inspectOntologyPublicationPath(repositoryDirectory)
+  ).physicalPath;
+  const inventory = await inventorySourceTree({
+    sourceDirectory: canonicalSourceDirectory,
+  });
   const staticAssets = [
     ...inventory.staticAssets,
     ...[
@@ -76,31 +95,36 @@ export async function createWebsiteConfig({
   });
   const input = Object.fromEntries(
     inventory.htmlEntries.map((htmlPath) => [
-      pageName(sourceDirectory, htmlPath),
-      htmlPath,
+      pageName(canonicalSourceDirectory, htmlPath),
+      resolve(sourceDirectory, relative(canonicalSourceDirectory, htmlPath)),
     ]),
   );
+  const canonicalStaticAssets = await Promise.all(
+    staticAssets.map(async (asset) => ({
+      ...asset,
+      sourcePath: await realpath(asset.sourcePath),
+    })),
+  );
   const staticCopyTargets = createContentAwareStaticCopyTargets({
-    // The copy plugin matches globs case-sensitively even on Windows. Use the
-    // filesystem's spelling for these selected files while keeping the source
-    // inventory's authored paths for provenance and the other native readers.
-    staticAssets: await Promise.all(
-      staticAssets.map(async (asset) => ({
-        ...asset,
-        sourcePath: await realpath(asset.sourcePath),
-      })),
-    ),
-    outputDirectory,
+    staticAssets: canonicalStaticAssets,
+    outputDirectory: canonicalOutputDirectory,
     command,
     preserveUnchanged: !requireEmptyOutput,
   });
+  let publication;
+  let primaryBuildError;
+  async function releasePublication(primary) {
+    const owned = publication;
+    publication = undefined;
+    if (owned) await releaseOntologyQueryPublication(owned, primary);
+  }
 
   return {
     root: sourceDirectory,
     base: "/ontology/",
     publicDir: false,
     build: {
-      outDir: outputDirectory,
+      outDir: canonicalOutputDirectory,
       emptyOutDir: false,
       target: "es2022",
       minify: mode === "production" ? "terser" : false,
@@ -122,18 +146,41 @@ export async function createWebsiteConfig({
       {
         name: "universal-ontology-query-output-isolation",
         enforce: "pre",
+        buildStart: {
+          order: "pre",
+          sequential: true,
+          async handler() {
+            if (command === "build")
+              publication = await beginOntologyQueryPublication({
+                producer: "website",
+                outputDirectory: canonicalOutputDirectory,
+                repositoryRoot: canonicalRepositoryDirectory,
+                sourceDirectory: canonicalSourceDirectory,
+              });
+          },
+        },
+        async buildEnd(error) {
+          if (error) {
+            primaryBuildError = error;
+            await releasePublication(error);
+          }
+        },
         async configResolved(config) {
           // Vite merges CLI overrides after this factory returns. Its final
           // outDir is relative to the resolved root and must be checked before
           // Vite prepares or clears any output directory.
-          // Mirror Vite's root canonicalization unless symlink preservation is
-          // selected. Native relative comparison also respects Windows casing.
-          const factoryRoot = config.resolve.preserveSymlinks
-            ? resolve(sourceDirectory)
-            : await realpath(sourceDirectory);
-          const effectiveRoot = config.resolve.preserveSymlinks
-            ? resolve(config.root)
-            : await realpath(config.root);
+          const effectiveSource = await inspectOntologyPublicationPath(
+            config.root,
+          );
+          const factoryOutput = await inspectOntologyPublicationPath(
+            canonicalOutputDirectory,
+          );
+          const authoredOutput =
+            await inspectOntologyPublicationPath(outputDirectory);
+          // Symlink preservation binds Vite's selected lexical source namespace.
+          const sourceNamespaceMatches =
+            !config.resolve.preserveSymlinks ||
+            resolve(sourceDirectory) === resolve(config.root);
           for (const build of [
             config.build,
             ...Object.values(config.environments ?? {}).map(
@@ -147,8 +194,13 @@ export async function createWebsiteConfig({
             );
             await assertOutputDirectory(directory);
             if (
-              relative(factoryRoot, effectiveRoot) !== "" ||
-              relative(resolve(outputDirectory), directory) !== ""
+              !sameOntologyPublicationPath(selectedSource, effectiveSource) ||
+              !sourceNamespaceMatches ||
+              !sameOntologyPublicationPath(factoryOutput, authoredOutput) ||
+              !sameOntologyPublicationPath(
+                factoryOutput,
+                await inspectOntologyPublicationPath(directory),
+              )
             )
               throw new Error(
                 "Unsupported website output override: select sourceDirectory and outputDirectory through createWebsiteConfig.",
@@ -168,7 +220,19 @@ export async function createWebsiteConfig({
                     "Unsupported bundler output dir/file override: select outputDirectory through createWebsiteConfig.",
                   );
             }
+            // Route accepted aliases through the selected publication target.
+            build.outDir = canonicalOutputDirectory;
           }
+          // The supplier expands globs from the final Vite root. Relative
+          // sources retain that root's drive spelling and source-alias choice.
+          staticCopyTargets.forEach((target, index) => {
+            target.src = relative(
+              resolve(config.root),
+              canonicalStaticAssets[index].sourcePath,
+            )
+              .split(sep)
+              .join("/");
+          });
         },
       },
       globalHeadPlugin({ partialPath: headPartialPath }),
@@ -177,9 +241,9 @@ export async function createWebsiteConfig({
         fullOntologyContext:
           command === "build"
             ? {
-                repositoryDirectory,
-                sourceDirectory,
-                outputDirectory,
+                repositoryDirectory: canonicalRepositoryDirectory,
+                sourceDirectory: canonicalSourceDirectory,
+                outputDirectory: canonicalOutputDirectory,
                 reportDirectory,
               }
             : undefined,
@@ -187,8 +251,25 @@ export async function createWebsiteConfig({
       ...viteStaticCopy({ targets: staticCopyTargets }),
       outputCollisionPlugin({ reservedOutputPaths }),
       ...(!requireEmptyOutput
-        ? [preserveUnchangedOutputPlugin({ outputDirectory })]
+        ? [
+            preserveUnchangedOutputPlugin({
+              outputDirectory: canonicalOutputDirectory,
+            }),
+          ]
         : []),
+      {
+        name: "universal-ontology-query-publication-release",
+        closeBundle: {
+          // Product writes have settled before close. Release our token before
+          // observer close failures can prevent later hooks; the durable role
+          // still excludes the opposite producer and other owners keep locks.
+          order: "pre",
+          sequential: true,
+          async handler() {
+            await releasePublication(primaryBuildError);
+          },
+        },
+      },
     ],
   };
 }
