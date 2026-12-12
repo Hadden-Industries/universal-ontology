@@ -506,6 +506,7 @@ test("pins a filesystem snapshot and rejects mixing it with fresh graph selectio
     ).toBe(true);
     const page = await query.searchOntologyEntities({
       definitionSourceStatus: "no_recorded_source",
+      preferredLanguageTags: ["en", "en-GB"],
       ontologyReleaseSelection: {
         selectionKind: "latest_stable_releases",
         ontologyArtifactFamilyIds: ["universal/core", "universal/core"],
@@ -519,6 +520,7 @@ test("pins a filesystem snapshot and rejects mixing it with fresh graph selectio
     const next = await query.searchOntologyEntities({
       cursor: page.nextCursor,
       definitionSourceStatus: "no_recorded_source",
+      preferredLanguageTags: ["en", "en-GB"],
       ontologyReleaseSelection: reverseObjectMembers({
         selectionKind: "latest_stable_releases",
         ontologyArtifactFamilyIds: ["universal/core", "universal/core"],
@@ -530,6 +532,12 @@ test("pins a filesystem snapshot and rejects mixing it with fresh graph selectio
     expect(next.matches[0].ontologyEntity.entityIri).not.toBe(
       page.matches[0].ontologyEntity.entityIri,
     );
+    await expect(
+      query.searchOntologyEntities({
+        cursor: page.nextCursor,
+        preferredLanguageTags: ["en-GB", "en"],
+      }),
+    ).rejects.toThrow(/criteria changed/u);
     for (const selection of [
       {
         selectionKind: "latest_stable_releases",
