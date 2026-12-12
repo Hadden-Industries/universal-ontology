@@ -5,17 +5,48 @@ import {
   mkdir,
   readFile,
   readdir,
+  realpath,
   rm,
   symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 
 import { generateOntologyQueryIndexes } from "../../scripts/generateOntologyQueryIndexes.js";
 import { readLocalOntologyMcpServerConfiguration } from "../../packages/universal-ontology-mcp-server/scripts/runLocalOntologyMcpServer.js";
 import { createWebsiteConfig } from "../../scripts/build/createWebsiteConfig.js";
 import { build, resolveConfig } from "vite";
+
+async function nativeFileSymlinksAvailable() {
+  const probe = await mkdtemp(join(tmpdir(), "uo-file-symlink-capability-"));
+  try {
+    await writeFile(
+      join(probe, "target"),
+      "native file-symlink capability probe",
+    );
+    try {
+      await symlink(join(probe, "target"), join(probe, "link"), "file");
+      return true;
+    } catch (error) {
+      if (
+        process.platform !== "win32" ||
+        !["EPERM", "EACCES"].includes(error.code)
+      )
+        throw error;
+      console.warn(
+        `Native file-symlink regression unavailable on Windows (${error.code}); explicitly skipped. Junction and hard-link cases remain enabled.`,
+      );
+      return false;
+    }
+  } finally {
+    await rm(probe, { recursive: true, force: true });
+  }
+}
+
+const fileSymlinkTest = (await nativeFileSymlinksAvailable())
+  ? test
+  : test.skip;
 
 let root;
 beforeEach(async () => {
@@ -262,29 +293,35 @@ test("dangling public directory aliases refuse first local publication", async (
   });
 });
 
-test("a public discovery-file symlink cannot observe local catalog replacement", async () => {
-  const localRoot = join(root, "query-artifacts/v1");
-  await mkdir(localRoot, { recursive: true });
-  await mkdir(join(root, "dist/query/v1"), { recursive: true });
-  await writeFile(join(localRoot, "catalog.json"), "retained local discovery");
-  await symlink(
-    join(localRoot, "catalog.json"),
-    join(root, "dist/query/v1/catalog.json"),
-    "file",
-  );
-  await expect(
-    generateOntologyQueryIndexes({
-      repositoryRoot: root,
-      sourceDirectory: join(root, "src"),
-      outputDirectory: localRoot,
-      workerCount: 1,
-    }),
-  ).rejects.toThrow(/public.*tree/iu);
-  expect(await readFile(join(localRoot, "catalog.json"), "utf8")).toBe(
-    "retained local discovery",
-  );
-  expect(await readdir(localRoot)).toEqual(["catalog.json"]);
-});
+fileSymlinkTest(
+  "a public discovery-file symlink cannot observe local catalog replacement",
+  async () => {
+    const localRoot = join(root, "query-artifacts/v1");
+    await mkdir(localRoot, { recursive: true });
+    await mkdir(join(root, "dist/query/v1"), { recursive: true });
+    await writeFile(
+      join(localRoot, "catalog.json"),
+      "retained local discovery",
+    );
+    await symlink(
+      join(localRoot, "catalog.json"),
+      join(root, "dist/query/v1/catalog.json"),
+      "file",
+    );
+    await expect(
+      generateOntologyQueryIndexes({
+        repositoryRoot: root,
+        sourceDirectory: join(root, "src"),
+        outputDirectory: localRoot,
+        workerCount: 1,
+      }),
+    ).rejects.toThrow(/public.*tree/iu);
+    expect(await readFile(join(localRoot, "catalog.json"), "utf8")).toBe(
+      "retained local discovery",
+    );
+    expect(await readdir(localRoot)).toEqual(["catalog.json"]);
+  },
+);
 
 test.each([true, false])(
   "the actual custom source tree is protected (repository root supplied: %s)",
@@ -390,6 +427,151 @@ test("Vite rejects environment-specific Rolldown destinations before writing", a
   await expect(readdir(join(root, "query-artifacts"))).rejects.toMatchObject({
     code: "ENOENT",
   });
+});
+
+test.each(["v1", "working"])(
+  "website checks the physical %s local target independently of its parent",
+  async (child) => {
+    const preview = join(root, "preview");
+    const target = join(preview, "query/v1");
+    await mkdir(target, { recursive: true });
+    await mkdir(join(root, "query-artifacts"));
+    await writeFile(join(target, "catalog.json"), "retained local discovery");
+    await symlink(
+      target,
+      join(root, "query-artifacts", child),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    await expect(
+      createWebsiteConfig({
+        command: "build",
+        mode: "production",
+        repositoryDirectory: root,
+        outputDirectory: preview,
+      }),
+    ).rejects.toThrow(/local query artifact tree/iu);
+    expect(await readFile(join(target, "catalog.json"), "utf8")).toBe(
+      "retained local discovery",
+    );
+  },
+);
+
+test.each(["src/local", "source-alias/local"])(
+  "custom inputs retain default website source protection for %s",
+  async (destination) => {
+    const sourceDirectory = join(root, "alternate-source");
+    await cp(join(root, "src"), sourceDirectory, { recursive: true });
+    await symlink(
+      join(root, "src"),
+      join(root, "source-alias"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    await expect(
+      generateOntologyQueryIndexes({
+        repositoryRoot: root,
+        sourceDirectory,
+        outputDirectory: join(root, destination),
+        workerCount: 1,
+      }),
+    ).rejects.toThrow(/website source tree/iu);
+    await expect(readdir(join(root, "src/local"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  },
+);
+
+test("per-artifact checks protect default website sources while reading another tree", async () => {
+  const sourceDirectory = join(root, "alternate-source");
+  const outputDirectory = join(root, "custom-artifacts");
+  const sourceTarget = join(root, "src/publishable-artifacts");
+  await cp(join(root, "src"), sourceDirectory, { recursive: true });
+  await mkdir(sourceTarget);
+  await mkdir(outputDirectory);
+  await symlink(
+    sourceTarget,
+    join(outputDirectory, "releases"),
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  await expect(
+    generateOntologyQueryIndexes({
+      repositoryRoot: root,
+      sourceDirectory,
+      outputDirectory,
+      workerCount: 1,
+    }),
+  ).rejects.toThrow(/website source tree/iu);
+  expect(await readdir(sourceTarget)).toEqual([]);
+  expect(await readdir(outputDirectory)).toEqual(["releases"]);
+});
+
+(process.platform === "win32" ? test : test.skip)(
+  "Vite accepts equivalent Windows source-root spelling",
+  async () => {
+    const config = await createWebsiteConfig({
+      command: "build",
+      mode: "production",
+      repositoryDirectory: root,
+      sourceDirectory: join(root, "SRC"),
+    });
+    const resolved = await resolveConfig(
+      { ...config, configFile: false },
+      "build",
+      "production",
+    );
+    expect(relative(await realpath(join(root, "src")), resolved.root)).toBe("");
+  },
+);
+
+test.each([false, true])(
+  "factory source aliases follow Vite preserveSymlinks=%s semantics",
+  async (preserveSymlinks) => {
+    const alias = join(root, "source-alias");
+    await symlink(
+      join(root, "src"),
+      alias,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const config = await createWebsiteConfig({
+      command: "build",
+      mode: "production",
+      repositoryDirectory: root,
+      sourceDirectory: alias,
+    });
+    const resolved = await resolveConfig(
+      { ...config, configFile: false, resolve: { preserveSymlinks } },
+      "build",
+      "production",
+    );
+    expect(
+      relative(preserveSymlinks ? alias : await realpath(alias), resolved.root),
+    ).toBe("");
+  },
+);
+
+test("preserved symlink roots cannot introduce a late source override", async () => {
+  const alias = join(root, "source-alias");
+  await symlink(
+    join(root, "src"),
+    alias,
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  const config = await createWebsiteConfig({
+    command: "build",
+    mode: "production",
+    repositoryDirectory: root,
+  });
+  await expect(
+    resolveConfig(
+      {
+        ...config,
+        configFile: false,
+        root: alias,
+        resolve: { preserveSymlinks: true },
+      },
+      "build",
+      "production",
+    ),
+  ).rejects.toThrow(/output override/iu);
 });
 
 test.each([

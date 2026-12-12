@@ -81,7 +81,15 @@ export async function createWebsiteConfig({
     ]),
   );
   const staticCopyTargets = createContentAwareStaticCopyTargets({
-    staticAssets,
+    // The copy plugin matches globs case-sensitively even on Windows. Use the
+    // filesystem's spelling for these selected files while keeping the source
+    // inventory's authored paths for provenance and the other native readers.
+    staticAssets: await Promise.all(
+      staticAssets.map(async (asset) => ({
+        ...asset,
+        sourcePath: await realpath(asset.sourcePath),
+      })),
+    ),
     outputDirectory,
     command,
     preserveUnchanged: !requireEmptyOutput,
@@ -118,6 +126,14 @@ export async function createWebsiteConfig({
           // Vite merges CLI overrides after this factory returns. Its final
           // outDir is relative to the resolved root and must be checked before
           // Vite prepares or clears any output directory.
+          // Mirror Vite's root canonicalization unless symlink preservation is
+          // selected. Native relative comparison also respects Windows casing.
+          const factoryRoot = config.resolve.preserveSymlinks
+            ? resolve(sourceDirectory)
+            : await realpath(sourceDirectory);
+          const effectiveRoot = config.resolve.preserveSymlinks
+            ? resolve(config.root)
+            : await realpath(config.root);
           for (const build of [
             config.build,
             ...Object.values(config.environments ?? {}).map(
@@ -131,8 +147,8 @@ export async function createWebsiteConfig({
             );
             await assertOutputDirectory(directory);
             if (
-              resolve(config.root) !== resolve(sourceDirectory) ||
-              directory !== resolve(outputDirectory)
+              relative(factoryRoot, effectiveRoot) !== "" ||
+              relative(resolve(outputDirectory), directory) !== ""
             )
               throw new Error(
                 "Unsupported website output override: select sourceDirectory and outputDirectory through createWebsiteConfig.",

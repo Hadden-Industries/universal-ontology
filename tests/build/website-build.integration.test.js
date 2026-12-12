@@ -402,7 +402,14 @@ test("factory-selected custom source and output roots keep every website writer 
   const outputDirectory = join(fixture.root, "preview");
   try {
     await rename(fixture.sourceDirectory, sourceDirectory);
-    await runViteBuild({ ...fixture, sourceDirectory, outputDirectory });
+    await runViteBuild({
+      ...fixture,
+      sourceDirectory:
+        process.platform === "win32"
+          ? sourceDirectory.toUpperCase()
+          : sourceDirectory,
+      outputDirectory,
+    });
     await expectExisting(outputDirectory, [
       "ontology.html",
       "ontology.js",

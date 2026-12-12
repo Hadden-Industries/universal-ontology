@@ -93,11 +93,15 @@ export async function assertLocalOntologyQueryDestination({
       resolve(root, publicQueryPath),
       "Local query output must be separate from the public dist tree.",
     );
-  await assertSeparateTrees(
-    outputDirectory,
-    sourceDirectory,
-    "Local query output must be separate from the website source tree.",
-  );
+  for (const websiteSource of new Set([
+    resolve(root, "src"),
+    resolve(sourceDirectory),
+  ]))
+    await assertSeparateTrees(
+      outputDirectory,
+      websiteSource,
+      "Local query output must be separate from the website source tree.",
+    );
 }
 
 /** Website overrides must preserve the repository's enriched local tree. */
@@ -105,9 +109,16 @@ export async function assertPublicOntologyOutputDestination({
   outputDirectory,
   repositoryRoot: root = repositoryRoot,
 }) {
-  await assertSeparateTrees(
-    outputDirectory,
-    resolve(root, LOCAL_ONTOLOGY_QUERY_ARTIFACT_DIRECTORY),
-    "Website output must be separate from the local query artifact tree.",
-  );
+  // The lexical parent protects every local profile; each established profile
+  // also needs its own physical comparison when it redirects outside the parent.
+  for (const localPath of [
+    LOCAL_ONTOLOGY_QUERY_ARTIFACT_DIRECTORY,
+    LOCAL_ONTOLOGY_QUERY_ARTIFACT_ROOT,
+    `${LOCAL_ONTOLOGY_QUERY_ARTIFACT_DIRECTORY}/working`,
+  ])
+    await assertSeparateTrees(
+      outputDirectory,
+      resolve(root, localPath),
+      "Website output must be separate from the local query artifact tree.",
+    );
 }
