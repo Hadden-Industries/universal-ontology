@@ -30,6 +30,314 @@ def require_setup_callable(test_case: unittest.TestCase, name: str):
     return value
 
 
+def seed_active_core(
+    repository_root: Path, version: str = "20260912"
+) -> tuple[Path, bytes, str]:
+    """Author one complete reviewed registry entry and exact dated source for setup fixtures."""
+    namespace = "https://haddenindustries.com/ontology/universal/core/"
+    raw = f'''<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:owl="http://www.w3.org/2002/07/owl#">
+<owl:Ontology rdf:about="{namespace}"><owl:versionIRI rdf:resource="{namespace}{version}"/></owl:Ontology>
+<owl:Class rdf:about="{namespace}Person"/></rdf:RDF>'''.encode()
+    path = repository_root / f"src/universal/core/{version}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(raw)
+    digest = hashlib.sha256(raw).hexdigest()
+    policy = repository_root / "policy/activation.ttl"
+    policy.parent.mkdir(parents=True, exist_ok=True)
+    policy.write_text(
+        f"""@prefix uop: <https://haddenindustries.com/ontology/policy#>.
+@prefix uoa: <https://haddenindustries.com/ontology/policy/activation/>.
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#>.
+uoa:ActiveSet a uop:ActiveSet; uop:module uoa:core.
+uoa:core a uop:OwnedModule; rdfs:label "Core"; uop:ontologyIri <{namespace}>;
+uop:ownedNamespace <{namespace}>; uop:workingPath "core/universal-core.owl";
+uop:activeVersionIri <{namespace}{version}>; uop:activeArtifactPath "src/universal/core/{version}";
+uop:activeContentDigest "sha256:{digest}".""",
+        encoding="utf-8",
+    )
+    return path, raw, digest
+
+
+def direct_readiness_report(digest: str, version: str = "20260913") -> dict:
+    """Independent staged-client report fixture including its captured source proof."""
+    return {
+        "ontologyQueryArtifactSourceKind": "ontology_document",
+        "queryReadiness": {
+            "matchedEntityIri": "https://haddenindustries.com/ontology/universal/core/Person",
+            "outcome": "success",
+            "sourceSha256": digest,
+            "versionIri": f"https://haddenindustries.com/ontology/universal/core/{version}",
+        },
+        "serverInfo": {
+            "name": "universal-ontology",
+            "title": "Universal Ontology",
+            "version": "1.0.0",
+        },
+        "toolNames": [
+            "open_ontology",
+            "list_ontologies",
+            "close_ontology",
+            "search_entities",
+            "resolve_entity",
+            "get_entity_context",
+            "find_entity_connections",
+        ],
+    }
+
+
+def seed_mcp_package_identity(repository_root: Path) -> None:
+    manifest = repository_root / "packages/universal-ontology-mcp-server/package.json"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(
+        json.dumps({"name": "universal-ontology-mcp-server", "version": "1.0.0"}),
+        encoding="utf-8",
+    )
+
+
+class RepositoryActiveCoreSetupTests(unittest.TestCase):
+    def test_direct_readiness_requires_exact_digest_and_version_from_same_capture(self):
+        for fault in (None, "digest", "version", "missing digest", "missing version"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as scratch:
+                repo = Path(scratch)
+                _path, _raw, digest = seed_active_core(repo, "20260913")
+                seed_mcp_package_identity(repo)
+                source = set_up_mcp_servers.read_repository_active_core(repo)
+                report = direct_readiness_report(digest)
+                if fault == "digest":
+                    report["queryReadiness"]["sourceSha256"] = "b" * 64
+                elif fault == "version":
+                    report["queryReadiness"]["versionIri"] = (
+                        "https://haddenindustries.com/ontology/universal/core/20260914"
+                    )
+                elif fault == "missing digest":
+                    del report["queryReadiness"]["sourceSha256"]
+                elif fault == "missing version":
+                    del report["queryReadiness"]["versionIri"]
+                with (
+                    mock.patch.object(
+                        set_up_mcp_servers, "require_command", return_value="node-path"
+                    ),
+                    mock.patch.object(
+                        set_up_mcp_servers,
+                        "run",
+                        return_value=subprocess.CompletedProcess(
+                            [], 0, json.dumps(report), ""
+                        ),
+                    ) as run_command,
+                ):
+
+                    def invoke():
+                        return set_up_mcp_servers.verify_staged_universal_ontology_mcp_server_installation(
+                            repo,
+                            mock.Mock(staged_program_path=repo / "staged.mjs"),
+                            active_core=source,
+                        )
+
+                    if fault is None:
+                        self.assertEqual(invoke(), report)
+                    else:
+                        with self.assertRaises(set_up_mcp_servers.SetupError):
+                            invoke()
+                self.assertIn(
+                    "--ontology-file=src/universal/core/20260913",
+                    run_command.call_args.args[0],
+                )
+
+    def test_setup_shares_one_capture_and_refuses_changed_or_missing_runtime_source(
+        self,
+    ):
+        for fault in (None, "changed", "missing"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as scratch:
+                repo = Path(scratch)
+                path, raw, _digest = seed_active_core(repo, "20260913")
+                seed_mcp_package_identity(repo)
+                staged = mock.Mock(staged_program_path=repo / "staged.mjs")
+
+                def stage(_repo, _directory):
+                    if fault == "changed":
+                        path.write_bytes(raw + b"\n<!-- changed after capture -->")
+                    elif fault == "missing":
+                        path.unlink()
+                    return staged
+
+                def report_runtime_capture(*_args, **_kwargs):
+                    if not path.exists():
+                        return subprocess.CompletedProcess(
+                            [], 1, "", "startup source unavailable"
+                        )
+                    observed = hashlib.sha256(path.read_bytes()).hexdigest()
+                    return subprocess.CompletedProcess(
+                        [], 0, json.dumps(direct_readiness_report(observed)), ""
+                    )
+
+                with (
+                    mock.patch.object(
+                        set_up_mcp_servers,
+                        "read_repository_active_core",
+                        wraps=set_up_mcp_servers.read_repository_active_core,
+                    ) as capture,
+                    mock.patch.object(
+                        set_up_mcp_servers,
+                        "render_mcp_host_configuration_documents",
+                        wraps=set_up_mcp_servers.render_mcp_host_configuration_documents,
+                    ) as render,
+                    mock.patch.object(
+                        set_up_mcp_servers,
+                        "verify_staged_universal_ontology_mcp_server_installation",
+                        wraps=set_up_mcp_servers.verify_staged_universal_ontology_mcp_server_installation,
+                    ) as verify,
+                    mock.patch.object(
+                        set_up_mcp_servers, "ensure_generated_installation_root_is_safe"
+                    ),
+                    mock.patch.object(
+                        set_up_mcp_servers,
+                        "stage_universal_ontology_mcp_server_installation",
+                        side_effect=stage,
+                    ),
+                    mock.patch.object(
+                        set_up_mcp_servers, "require_command", return_value="node-path"
+                    ),
+                    mock.patch.object(
+                        set_up_mcp_servers, "run", side_effect=report_runtime_capture
+                    ) as run_command,
+                    mock.patch.object(
+                        set_up_mcp_servers,
+                        "activate_staged_mcp_server_installations_and_host_configurations",
+                        return_value=[],
+                    ) as activate,
+                ):
+                    if fault is None:
+                        set_up_mcp_servers.set_up_repository_local_mcp_servers(
+                            repo, ontology_only=True
+                        )
+                    else:
+                        with self.assertRaises(set_up_mcp_servers.SetupError):
+                            set_up_mcp_servers.set_up_repository_local_mcp_servers(
+                                repo, ontology_only=True
+                            )
+                    capture.assert_called_once_with(repo)
+                    self.assertIs(
+                        render.call_args.kwargs["active_core"],
+                        verify.call_args.kwargs["active_core"],
+                    )
+                    run_command.assert_called_once()
+                    if fault is None:
+                        activate.assert_called_once()
+                    else:
+                        activate.assert_not_called()
+
+    def test_explicit_artifact_modes_do_not_read_repository_activation(self):
+        for mode in ("http", "file-system"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as scratch:
+                with mock.patch.object(
+                    set_up_mcp_servers,
+                    "read_repository_active_core",
+                    side_effect=AssertionError(
+                        "explicit artifacts must not read activation"
+                    ),
+                ):
+                    rendered = (
+                        set_up_mcp_servers.render_mcp_host_configuration_documents(
+                            Path(scratch), query_artifact_source_kind=mode
+                        )
+                    )
+                self.assertTrue(
+                    all(
+                        f"--query-artifact-source={mode}" in document.rendered_contents
+                        for document in rendered
+                    )
+                )
+
+    def test_render_uses_reviewed_active_core_instead_of_fixed_or_newest_date(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            repo = Path(scratch)
+            selected, _raw, _digest = seed_active_core(repo, "20260913")
+            selected.with_name("20260914").write_bytes(b"not reviewed")
+            rendered = set_up_mcp_servers.render_mcp_host_configuration_documents(repo)
+            for document in rendered:
+                self.assertIn(
+                    "--ontology-file=src/universal/core/20260913",
+                    document.rendered_contents,
+                )
+                self.assertNotIn("20260912", document.rendered_contents)
+                self.assertNotIn("20260914", document.rendered_contents)
+
+    def test_missing_invalid_or_changed_active_bytes_refuse_render_without_host_writes(
+        self,
+    ):
+        for fault in ("missing", "digest", "version", "invalid", "registry"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as scratch:
+                repo = Path(scratch)
+                path, raw, _digest = seed_active_core(repo)
+                if fault == "registry":
+                    (repo / "policy/activation.ttl").write_text(
+                        "not Turtle !", encoding="utf-8"
+                    )
+                elif fault == "missing":
+                    path.unlink()
+                elif fault == "digest":
+                    path.write_bytes(raw + b"\n<!-- changed -->")
+                else:
+                    changed = (
+                        b"<unfinished"
+                        if fault == "invalid"
+                        else raw.replace(b"core/20260912", b"core/20260913")
+                    )
+                    path.write_bytes(changed)
+                    registry = repo / "policy/activation.ttl"
+                    registry.write_text(
+                        registry.read_text().replace(
+                            hashlib.sha256(raw).hexdigest(),
+                            hashlib.sha256(changed).hexdigest(),
+                        ),
+                        encoding="utf-8",
+                    )
+                with self.assertRaises(set_up_mcp_servers.SetupError):
+                    set_up_mcp_servers.render_mcp_host_configuration_documents(repo)
+                self.assertFalse((repo / ".mcp.json").exists())
+                self.assertFalse((repo / ".codex").exists())
+
+    def test_check_reports_advanced_activation_without_rewriting_installed_selection(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as scratch:
+            repo = Path(scratch)
+            seed_active_core(repo)
+            rendered = set_up_mcp_servers.render_mcp_host_configuration_documents(repo)
+            checked = {}
+            for document in rendered:
+                if (
+                    document.destination_path.relative_to(repo).as_posix()
+                    == ".agents/mcp_config.json"
+                ):
+                    continue
+                document.destination_path.parent.mkdir(parents=True, exist_ok=True)
+                document.destination_path.write_text(
+                    document.rendered_contents, encoding="utf-8"
+                )
+                checked[document.destination_path] = (
+                    document.destination_path.read_bytes()
+                )
+            seed_active_core(repo, "20260913")
+            with (
+                mock.patch.object(
+                    Path,
+                    "write_text",
+                    side_effect=AssertionError("check must not write"),
+                ),
+                mock.patch.object(
+                    Path,
+                    "write_bytes",
+                    side_effect=AssertionError("check must not write"),
+                ),
+            ):
+                with self.assertRaises(set_up_mcp_servers.SetupError) as raised:
+                    set_up_mcp_servers.check_mcp_host_configuration_documents(repo)
+            self.assertIn("stale: .mcp.json", str(raised.exception))
+            self.assertIn("stale: .codex/config.toml", str(raised.exception))
+            self.assertEqual({path: path.read_bytes() for path in checked}, checked)
+
+
 def rendered_mcp_host_configuration_document(
     destination_path: Path,
     rendered_contents: str,
@@ -223,6 +531,7 @@ class HostConfigurationRenderingTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as scratch:
             repository_root = Path(scratch)
+            seed_active_core(repository_root)
             rendered_documents = render_documents(repository_root)
 
         rendered_by_path = {
@@ -312,6 +621,7 @@ class HostConfigurationRenderingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             repository_root = Path(scratch) / "repository"
             repository_root.mkdir()
+            seed_active_core(repository_root)
             subprocess.run(
                 [git_command, "init", "--quiet", str(repository_root)],
                 check=True,
@@ -407,6 +717,7 @@ class HostConfigurationRenderingTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as scratch:
             repository_root = Path(scratch)
+            seed_active_core(repository_root)
             (repository_root / ".mcp.json").write_text(
                 json.dumps(
                     {
@@ -475,6 +786,7 @@ class HostConfigurationRenderingTests(unittest.TestCase):
     def test_ontology_only_preserves_custom_github_entries_in_all_hosts(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
+            seed_active_core(root)
             custom = {"command": "private-github-wrapper"}
             for relative in (".mcp.json", ".agents/mcp_config.json"):
                 path = root / relative
@@ -512,6 +824,7 @@ class HostConfigurationRenderingTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as scratch:
             repository_root = Path(scratch)
+            seed_active_core(repository_root)
             original_documents = {
                 Path(".mcp.json"): '{"mcpServers": {}}\n',
                 Path(".agents/mcp_config.json"): '{"mcpServers": {}}\n',
@@ -671,6 +984,7 @@ class HostConfigurationRenderingTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as scratch:
             repository_root = Path(scratch)
+            seed_active_core(repository_root)
             codex_path = repository_root / ".codex" / "config.toml"
             codex_path.parent.mkdir(parents=True)
             codex_path.write_text(
@@ -698,6 +1012,7 @@ class HostConfigurationRenderingTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as scratch:
             repository_root = Path(scratch)
+            seed_active_core(repository_root)
             (repository_root / ".codex").write_text(
                 "not a directory",
                 encoding="utf-8",
@@ -719,6 +1034,7 @@ class HostConfigurationRenderingTests(unittest.TestCase):
             root = Path(scratch)
             repository_root = root / "repository"
             repository_root.mkdir()
+            seed_active_core(repository_root)
             external_configuration = root / "external.json"
             external_configuration.write_text(
                 '{"mcpServers": {}}\n',
@@ -799,6 +1115,7 @@ class ReadOnlyHostConfigurationCheckTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as scratch:
             repository_root = Path(scratch)
+            seed_active_core(repository_root)
 
             with self.assertRaises(set_up_mcp_servers.SetupError) as raised:
                 check_documents(repository_root)
@@ -821,6 +1138,7 @@ class ReadOnlyHostConfigurationCheckTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as scratch:
             repository_root = Path(scratch)
+            seed_active_core(repository_root)
             rendered_documents = render_documents(repository_root)
             for document in rendered_documents:
                 path = document.destination_path
@@ -836,8 +1154,27 @@ class ReadOnlyHostConfigurationCheckTests(unittest.TestCase):
             local_antigravity = repository_root / ".agents" / "mcp_config.json"
             local_antigravity.parent.mkdir(parents=True, exist_ok=True)
             local_antigravity.write_text("not JSON", encoding="utf-8")
+            original_read = Path.read_bytes
+            checked_before = {
+                document.destination_path: document.destination_path.read_bytes()
+                for document in rendered_documents
+                if document.destination_path != local_antigravity
+            }
 
-            checked_paths = check_documents(repository_root)
+            def refuse_local_antigravity(path):
+                if path == local_antigravity:
+                    raise PermissionError(
+                        "machine-local Antigravity document must remain unread"
+                    )
+                return original_read(path)
+
+            with mock.patch.object(
+                Path, "read_bytes", autospec=True, side_effect=refuse_local_antigravity
+            ):
+                checked_paths = check_documents(repository_root)
+            self.assertEqual(
+                {path: path.read_bytes() for path in checked_before}, checked_before
+            )
 
         self.assertEqual(
             [path.relative_to(repository_root).as_posix() for path in checked_paths],
@@ -1013,6 +1350,7 @@ class TransactionalHostConfigurationPublicationTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as scratch:
             repository_root = Path(scratch)
+            seed_active_core(repository_root)
             rendered_documents = render_documents(repository_root)
             configuration_path = repository_root / ".mcp.json"
             concurrent_user_contents = (
@@ -3071,6 +3409,7 @@ class UniversalOntologyMcpInstallationTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as scratch:
             repository_root = Path(scratch)
+            _core_path, _core_bytes, core_digest = seed_active_core(repository_root)
             package_manifest_path = (
                 repository_root
                 / "packages"
@@ -3100,6 +3439,8 @@ class UniversalOntologyMcpInstallationTests(unittest.TestCase):
                     {
                         "ontologyQueryArtifactSourceKind": "ontology_document",
                         "queryReadiness": {
+                            "sourceSha256": core_digest,
+                            "versionIri": "https://haddenindustries.com/ontology/universal/core/20260912",
                             "matchedEntityIri": (
                                 "https://haddenindustries.com/ontology/"
                                 "universal/core/Person"
@@ -3696,6 +4037,7 @@ class RepositoryLocalMcpSetupTransactionTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as scratch:
             repository_root = Path(scratch)
+            seed_active_core(repository_root)
             original_configuration_path = repository_root / ".mcp.json"
             original_configuration_path.write_text(
                 "original configuration",

@@ -214,6 +214,7 @@ export const CHECK_INPUTS = {
     "scripts/verifyFullOntologyBuild.js",
     "scripts/build/fullOntologyAssets.js",
     "scripts/build/readOntologyOwnershipInventory.js",
+    "scripts/build/readRepositoryActiveCore.js",
     "policy/activation.ttl",
     "core",
     "extended",

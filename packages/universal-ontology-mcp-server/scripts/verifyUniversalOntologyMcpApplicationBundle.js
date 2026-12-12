@@ -12,6 +12,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { formatMcpVerificationFailure } from "./formatMcpVerificationFailure.js";
 
 import { ONTOLOGY_QUERY_ARTIFACT_CHANNEL_NAME_VALUES } from "universal-ontology-query/artifacts";
+import { readOntologyDocumentIdentity } from "universal-ontology-query/node";
 import {
   GET_ENTITY_CONTEXT_TOOL_NAME,
   FIND_ENTITY_CONNECTIONS_TOOL_NAME,
@@ -112,7 +113,7 @@ function assertOntologyQueryReadiness(result) {
   });
 }
 
-async function verifyDirectCoreReadiness(client) {
+async function verifyDirectCoreReadiness(client, captured) {
   async function call(name, args) {
     const result = await client.callTool(
       { name, arguments: args },
@@ -132,6 +133,10 @@ async function verifyDirectCoreReadiness(client) {
   if (!hit)
     throw new Error("The configured core ontology did not return Person.");
   const { entityHandle } = hit;
+  const { ontologies } = await call("list_ontologies", {});
+  const document = ontologies.find(
+    ({ ontologyId }) => ontologyId === entityHandle.ontologyId,
+  );
   const exact = await call("resolve_entity", {
     ontologyId: entityHandle.ontologyId,
     name: entityHandle.iri,
@@ -151,13 +156,20 @@ async function verifyDirectCoreReadiness(client) {
     !exact.matches.some((m) =>
       isDeepStrictEqual(m.entityHandle, entityHandle),
     ) ||
+    !document ||
     card.context.entityIri !== entityHandle.iri ||
+    card.snapshotRef?.rootSnapshotId !== captured.snapshotId ||
     connections.context.entityIri !== entityHandle.iri ||
     connections.status !== "paths_found" ||
     !connections.paths.some((path) => Array.isArray(path) && path.length === 0)
   )
     throw new Error("Direct ontology follow-up identity mismatch.");
-  return { matchedEntityIri: entityHandle.iri, outcome: "success" };
+  return {
+    matchedEntityIri: entityHandle.iri,
+    sourceSha256: captured.sourceSha256,
+    versionIri: document.versionIri,
+    outcome: "success",
+  };
 }
 
 async function requireApplicationBundleFile(applicationBundlePath) {
@@ -319,6 +331,11 @@ export async function verifyUniversalOntologyMcpApplicationBundle({
   let queryReadiness;
 
   try {
+    const direct = ontologyQueryArtifactSourceKind === "ontology_document";
+    const capturedDocument =
+      direct && verifyOntologyQueryReadiness
+        ? await readOntologyDocumentIdentity(resolve(ontologyFile))
+        : undefined;
     const ontologyQueryArtifactArguments =
       ontologyQueryArtifactSourceKind === "ontology_document"
         ? [
@@ -384,7 +401,6 @@ export async function verifyUniversalOntologyMcpApplicationBundle({
     });
     toolNames = toolList.tools.map(({ name }) => name);
 
-    const direct = ontologyQueryArtifactSourceKind === "ontology_document";
     const expectedTools = direct
       ? [
           "open_ontology",
@@ -400,7 +416,10 @@ export async function verifyUniversalOntologyMcpApplicationBundle({
     }
 
     if (verifyOntologyQueryReadiness && direct) {
-      queryReadiness = await verifyDirectCoreReadiness(client);
+      queryReadiness = await verifyDirectCoreReadiness(
+        client,
+        capturedDocument,
+      );
     } else if (verifyOntologyQueryReadiness) {
       const result = await client.callTool(
         {

@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { documentProjectionPolicy } from "./ontologyDocumentProjectionPolicy.js";
 import { OWLManager } from "owlapi/apibinding";
@@ -13,13 +12,16 @@ import {
 import { createOntologyDocumentLexicalIndex } from "./createOntologyDocumentLexicalIndex.js";
 import { OntologyQueryError } from "./ontologyQueryErrors.js";
 import { freezeJsonValueDeeply } from "./jsonValueImmutability.js";
+import {
+  identifyCapturedOntologyDocument,
+  sha256,
+} from "./ontologyDocumentIdentity.js";
 
 const mediaTypes = new Map([
   ["turtle", "text/turtle"],
   ["rdfxml", "application/rdf+xml"],
 ]);
 const maxBytes = 32 * 1024 * 1024;
-const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 
 function capture(source, parsingMode) {
   const { bytes, documentIRI, format } = source;
@@ -39,9 +41,12 @@ function capture(source, parsingMode) {
       cause,
     });
   }
-  const snapshotId = `urn:uo:snapshot:${sha256(
-    JSON.stringify([documentIRI, format, parsingMode, sha256(bytes)]),
-  )}`;
+  const { snapshotId } = identifyCapturedOntologyDocument({
+    bytes,
+    documentIRI,
+    format,
+    parsingMode,
+  });
   return {
     documentIRI,
     format,

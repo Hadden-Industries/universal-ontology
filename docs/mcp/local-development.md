@@ -24,7 +24,8 @@ npm ci --include=dev --ignore-scripts --engine-strict
 npm run serve:mcp-development
 ```
 
-The server loads the current ontology before opening the TCP listener.
+The server selects the dated Core document named by the [reviewed activation record](../../policy/activation.ttl).
+It verifies the captured bytes and authored version before opening the TCP listener.
 Supply `--ontology-file=<path>` and optionally `--ontology-root=<directory>` after `npm run serve:mcp-development --` to browse other sources.
 Every agent using this loopback listener shares the same operator workspace.
 A successful startup emits a structured `mcp_server_listening` event with address `127.0.0.1`, port `8000`, and MCP path `/mcp`.

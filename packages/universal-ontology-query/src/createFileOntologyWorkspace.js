@@ -179,6 +179,7 @@ export async function createFileOntologyWorkspace({
   requireComplete = false,
   format: initialFormat,
   signal,
+  reviewedStartupDocument,
 }) {
   const selected = file && resolve(file),
     base = root && resolve(root);
@@ -206,7 +207,8 @@ export async function createFileOntologyWorkspace({
     { path, parsingMode: mode, format },
     options = {},
   ) {
-    if (closed) throw new OntologyQueryError("QUERY_CANCELLED");
+    if (closed || options.signal?.aborted)
+      throw new OntologyQueryError("QUERY_CANCELLED");
     const actual = resolve(path);
     if (
       (actual !== selected && !(base && inside(base, actual))) ||
@@ -251,12 +253,21 @@ export async function createFileOntologyWorkspace({
           parsingMode: mode ?? parsingMode,
           bindings,
           requireComplete,
+          expectedSourceDigest: options.reviewedDocument?.digest,
           format: format ?? (actual === selected ? initialFormat : undefined),
         },
         options.signal,
       );
       if (closed || options.signal?.aborted)
         throw new OntologyQueryError("QUERY_CANCELLED");
+      if (
+        options.reviewedDocument &&
+        info.versionIri !== options.reviewedDocument.activeVersionIri
+      )
+        throw new OntologyQueryError("ONTOLOGY_DOCUMENT_REFUSED", {
+          message:
+            "Captured version differs from the reviewed active ontology.",
+        });
       freezeJsonValueDeeply(info);
       const existing = [...views.values()].find(
         (v) =>
@@ -397,7 +408,10 @@ export async function createFileOntologyWorkspace({
   if (selected) {
     // A failed first open publishes no views. Its candidate already owns
     // termination. Return the diagnostic even if a native read is stalled.
-    await openDocument({ path: selected }, { signal });
+    await loadDocument(
+      { path: selected },
+      { signal, reviewedDocument: reviewedStartupDocument },
+    );
   }
   return workspace;
 }

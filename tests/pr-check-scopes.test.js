@@ -308,6 +308,7 @@ describe("native Git PR check selection", () => {
 
   test.each([
     "scripts/build/readOntologyOwnershipInventory.js",
+    "scripts/build/readRepositoryActiveCore.js",
     "policy/activation.ttl",
     "core/catalog-v001.xml",
     "extended/catalog-v001.xml",

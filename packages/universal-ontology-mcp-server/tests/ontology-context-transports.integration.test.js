@@ -9,6 +9,7 @@ import {
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { createOntologyQueryArtifacts } from "../../../scripts/build/createOntologyQueryArtifacts.js";
 import { buildUniversalOntologyMcpApplicationBundle } from "../scripts/buildUniversalOntologyMcpApplicationBundle.js";
+import { verifyUniversalOntologyMcpApplicationBundle } from "../scripts/verifyUniversalOntologyMcpApplicationBundle.js";
 import { createLocalUniversalOntologyMcpServer } from "../scripts/runLocalOntologyMcpServer.js";
 import { createNodeOntologyQueryModule } from "universal-ontology-query/node";
 import { createFileSystemOntologyQueryArtifactRepository } from "universal-ontology-query/repositories/file-system";
@@ -51,6 +52,28 @@ beforeAll(async () => {
 }, 20000);
 afterAll(async () => {
   if (root) await rm(root, { recursive: true, force: true });
+});
+
+test("the staged direct bundle proves the captured Core bytes and version", async () => {
+  const result = await verifyUniversalOntologyMcpApplicationBundle({
+    applicationBundlePath: join(
+      root,
+      "application",
+      "universal-ontology-mcp-server.mjs",
+    ),
+    ontologyQueryArtifactSourceKind: "ontology_document",
+    ontologyFile: fileURLToPath(
+      new URL("../../../src/universal/core/20260912", import.meta.url),
+    ),
+    verifyOntologyQueryReadiness: true,
+  });
+  expect(result.queryReadiness).toEqual({
+    matchedEntityIri: `${core}Person`,
+    sourceSha256:
+      "214f21e9116c0515bd52e5e8e893c83fcf93eb4ce586a49dbd8afc8a05e2c190",
+    versionIri: `${core}20260912`,
+    outcome: "success",
+  });
 });
 
 test.each(["source_stdio", "packaged_stdio", "http"])(

@@ -69,6 +69,8 @@ from _repository import (
     is_ignored,
     tracked_paths_under,
 )
+from ontology_policy.modules import PolicyDefinitionError, load_owned_modules
+from ontology_policy.snapshots import InputError, ModuleSource, read_activated_module
 
 SETUP_SCRIPT_PATH = Path(__file__).resolve()
 
@@ -1119,6 +1121,27 @@ def github_mcp_host_configuration_entry() -> dict[str, object]:
     }
 
 
+def read_repository_active_core(repo: Path) -> ModuleSource:
+    """Capture the unique reviewed current Core once for rendering and runtime proof."""
+    try:
+        modules = load_owned_modules(repo / "policy")
+        selected = [
+            module
+            for module in modules
+            if str(module.ontology_iri).removesuffix("/")
+            == "https://haddenindustries.com/ontology/universal/core"
+        ]
+        if len(selected) != 1:
+            raise SetupError(
+                "The repository must register exactly one active Core module."
+            )
+        return read_activated_module(selected[0], repository=repo)
+    except (OSError, SyntaxError, PolicyDefinitionError, InputError) as error:
+        raise SetupError(
+            f"Cannot capture the reviewed repository active Core: {error}"
+        ) from error
+
+
 def universal_ontology_mcp_query_artifact_arguments(
     *,
     query_artifact_source_kind: str = (
@@ -1129,6 +1152,7 @@ def universal_ontology_mcp_query_artifact_arguments(
     ),
     query_artifact_channel_name: str | None = None,
     query_artifact_base_url: str | None = None,
+    active_core: ModuleSource | None = None,
 ) -> list[str]:
     """Return server arguments selecting exactly one artifact repository."""
 
@@ -1138,8 +1162,11 @@ def universal_ontology_mcp_query_artifact_arguments(
             or query_artifact_base_url is not None
         ):
             raise ValueError("A direct ontology cannot select HTTP artifacts.")
+        source = active_core or read_repository_active_core(
+            SETUP_SCRIPT_PATH.parent.parent
+        )
         return [
-            "--ontology-file=src/universal/core/20260912",
+            f"--ontology-file={source.module.active_artifact_path}",
             "--ontology-root=src/universal",
         ]
 
@@ -1182,12 +1209,14 @@ def universal_ontology_mcp_launch_arguments(
     ),
     query_artifact_channel_name: str | None = None,
     query_artifact_base_url: str | None = None,
+    active_core: ModuleSource | None = None,
 ) -> list[str]:
     """Return portable launch arguments for the installed ontology server."""
     return [
         *REPOSITORY_ROOTED_NODE_ENTRY_POINT_ARGUMENT_PREFIX,
         UNIVERSAL_ONTOLOGY_MCP_INSTALLED_APPLICATION_BUNDLE_PATH.as_posix(),
         *universal_ontology_mcp_query_artifact_arguments(
+            active_core=active_core,
             query_artifact_source_kind=query_artifact_source_kind,
             query_artifact_channel_name=query_artifact_channel_name,
             query_artifact_base_url=query_artifact_base_url,
@@ -1203,11 +1232,13 @@ def universal_ontology_mcp_host_configuration_entry(
     ),
     query_artifact_channel_name: str | None = None,
     query_artifact_base_url: str | None = None,
+    active_core: ModuleSource | None = None,
 ) -> dict[str, object]:
     """Return the complete local stdio entry for the ontology application."""
     entry: dict[str, object] = {
         "command": UNIVERSAL_ONTOLOGY_MCP_LAUNCH_COMMAND,
         "args": universal_ontology_mcp_launch_arguments(
+            active_core=active_core,
             query_artifact_source_kind=query_artifact_source_kind,
             query_artifact_channel_name=query_artifact_channel_name,
             query_artifact_base_url=query_artifact_base_url,
@@ -1261,6 +1292,7 @@ def _render_mcp_host_configuration_documents(
     ),
     query_artifact_channel_name: str | None = None,
     query_artifact_base_url: str | None = None,
+    active_core: ModuleSource | None = None,
 ) -> list[RenderedRepositoryConfigurationDocument]:
     """Render every managed host document without changing the filesystem.
 
@@ -1268,6 +1300,8 @@ def _render_mcp_host_configuration_documents(
     phase: malformed JSON/TOML or an unmanaged ownership conflict aborts before
     even the first destination is created or replaced.
     """
+    if query_artifact_source_kind == "ontology-document" and active_core is None:
+        active_core = read_repository_active_core(repo)
     json_host_configuration_documents = list(json_host_configurations)
     ensure_repository_configuration_destinations_are_safe(
         repo,
@@ -1297,6 +1331,7 @@ def _render_mcp_host_configuration_documents(
             contents,
             UNIVERSAL_ONTOLOGY_MCP_HOST_CONFIGURATION_NAME,
             universal_ontology_mcp_host_configuration_entry(
+                active_core=active_core,
                 query_artifact_source_kind=query_artifact_source_kind,
                 query_artifact_channel_name=query_artifact_channel_name,
                 query_artifact_base_url=query_artifact_base_url,
@@ -1346,6 +1381,7 @@ def _render_mcp_host_configuration_documents(
         codex_contents,
         UNIVERSAL_ONTOLOGY_MCP_HOST_CONFIGURATION_NAME,
         universal_ontology_mcp_host_configuration_entry(
+            active_core=active_core,
             codex=True,
             query_artifact_source_kind=query_artifact_source_kind,
             query_artifact_channel_name=query_artifact_channel_name,
@@ -1371,11 +1407,13 @@ def render_mcp_host_configuration_documents(
     ),
     query_artifact_channel_name: str | None = None,
     query_artifact_base_url: str | None = None,
+    active_core: ModuleSource | None = None,
 ) -> list[RenderedRepositoryConfigurationDocument]:
     """Render checked-in and local host documents without writing either."""
     return _render_mcp_host_configuration_documents(
         repo,
         JSON_MCP_HOST_CONFIGURATION_DOCUMENTS,
+        active_core=active_core,
         ontology_only=ontology_only,
         query_artifact_source_kind=query_artifact_source_kind,
         query_artifact_channel_name=query_artifact_channel_name,
@@ -3060,8 +3098,11 @@ def verify_staged_universal_ontology_mcp_server_installation(
     ),
     query_artifact_channel_name: str | None = None,
     query_artifact_base_url: str | None = None,
+    active_core: ModuleSource | None = None,
 ) -> dict[str, object]:
     """Verify staged bytes and query readiness through the official client."""
+    if query_artifact_source_kind == "ontology-document" and active_core is None:
+        active_core = read_repository_active_core(repo)
     node_command = require_command("node")
     verifier_path = (
         SETUP_SCRIPT_PATH.parent.parent
@@ -3077,6 +3118,7 @@ def verify_staged_universal_ontology_mcp_server_installation(
             "--application-bundle",
             staged_installation.staged_program_path,
             *universal_ontology_mcp_query_artifact_arguments(
+                active_core=active_core,
                 query_artifact_source_kind=query_artifact_source_kind,
                 query_artifact_root_directory=(
                     repo / UNIVERSAL_ONTOLOGY_MCP_QUERY_ARTIFACT_ROOT_DIRECTORY
@@ -3159,6 +3201,13 @@ def verify_staged_universal_ontology_mcp_server_installation(
             *UNIVERSAL_ONTOLOGY_MCP_ENABLED_TOOL_NAMES,
         ],
     }
+    if query_artifact_source_kind == "ontology-document":
+        expected["queryReadiness"].update(
+            {
+                "sourceSha256": active_core.digest.removeprefix("sha256:"),
+                "versionIri": str(active_core.module.active_version_iri),
+            }
+        )
     if query_artifact_source_kind == "http":
         expected["ontologyQueryArtifactChannelName"] = (
             query_artifact_channel_name
@@ -3308,10 +3357,19 @@ def set_up_repository_local_mcp_servers(
         # can change generated path types between validation and activation.
         ensure_generated_installation_root_is_safe(repo)
 
+        # One validated immutable byte capture binds every rendered host entry
+        # and the actual staged server's direct-document readiness report.
+        direct_source_arguments = (
+            {"active_core": read_repository_active_core(repo)}
+            if query_artifact_source_kind == "ontology-document"
+            else {}
+        )
+
         # Configuration ownership conflicts are cheap to diagnose. Render
         # before downloads or builds so a conflict cannot waste toolchain work.
         rendered_documents = render_mcp_host_configuration_documents(
             repo,
+            **direct_source_arguments,
             **({"ontology_only": True} if ontology_only else {}),
             query_artifact_source_kind=query_artifact_source_kind,
             query_artifact_channel_name=query_artifact_channel_name,
@@ -3340,6 +3398,7 @@ def set_up_repository_local_mcp_servers(
                 verify_staged_universal_ontology_mcp_server_installation(
                     repo,
                     ontology_installation,
+                    **direct_source_arguments,
                     query_artifact_source_kind=query_artifact_source_kind,
                     query_artifact_channel_name=query_artifact_channel_name,
                     query_artifact_base_url=query_artifact_base_url,

@@ -24,7 +24,9 @@ After selecting the software, [configure the host](#configure-an-mcp-host) and [
 
 ## Browse a local ontology
 
-Repository setup opens `src/universal/core/20260912` and permits additional files under `src/universal`.
+Repository setup selects the dated Core document from the [reviewed activation record](../../policy/activation.ttl) and permits additional files under `src/universal`.
+Setup verifies the staged server against the reviewed source digest and version.
+An installed host keeps its configured dated file until setup updates the host document and the host reloads it.
 To update the UO server while GitHub MCP sessions are running, use `npm run set-up:mcp-servers -- --ontology-only`.
 Restart the consuming host after changing its launch settings.
 

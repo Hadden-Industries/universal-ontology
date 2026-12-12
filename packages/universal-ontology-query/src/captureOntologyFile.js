@@ -4,6 +4,10 @@ import { constants } from "node:fs";
 import { extname, relative, parse, dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 import { OntologyQueryError } from "./ontologyQueryErrors.js";
+import {
+  identifyCapturedOntologyDocument,
+  sha256,
+} from "./ontologyDocumentIdentity.js";
 const maxBytes = 32 * 1024 * 1024;
 const denied = () => new OntologyQueryError("ONTOLOGY_SOURCE_DENIED");
 async function inspectSource(path, root) {
@@ -82,6 +86,7 @@ export async function captureOntologyFile({
   bindings = [],
   remainingSourceBytes = maxBytes,
   requireComplete = false,
+  expectedSourceDigest,
 }) {
   let remaining = Math.min(maxBytes, remainingSourceBytes);
   async function capture(path, authority, hint) {
@@ -98,6 +103,13 @@ export async function captureOntologyFile({
     if (bindings.length > 15)
       throw new OntologyQueryError("DATASET_LIMIT_EXCEEDED");
     const source = await capture(path, root, format);
+    if (
+      expectedSourceDigest &&
+      `sha256:${sha256(source.bytes)}` !== expectedSourceDigest
+    )
+      throw new OntologyQueryError("ONTOLOGY_DOCUMENT_REFUSED", {
+        message: "Captured bytes differ from the reviewed active ontology.",
+      });
     const imports = bindings.map(({ iri, path: local, format: hint }) => ({
       importIRI: iri,
       documentIRI: pathToFileURL(local).href,
@@ -117,4 +129,14 @@ export async function captureOntologyFile({
     if (error instanceof OntologyQueryError) throw error;
     throw new OntologyQueryError("ONTOLOGY_SOURCE_UNAVAILABLE");
   }
+}
+
+/** Observe the authorized startup file using the worker's capture and identity rules. */
+export async function readOntologyDocumentIdentity(path) {
+  return identifyCapturedOntologyDocument(
+    await captureOntologyFile({
+      path,
+      parsingMode: "compatible",
+    }),
+  );
 }

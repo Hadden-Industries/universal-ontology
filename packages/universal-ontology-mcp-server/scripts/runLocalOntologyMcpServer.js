@@ -930,6 +930,7 @@ export async function runLocalOntologyMcpServer({
   environment = process.env,
   arguments: arguments_ = process.argv.slice(2),
   configuration: suppliedConfiguration,
+  reviewedStartupDocument,
 } = {}) {
   rejectListenerArguments(arguments_);
   const configuration =
@@ -950,9 +951,10 @@ export async function runLocalOntologyMcpServer({
         commandLineArguments: arguments_,
         environment,
       });
-    ontologyQuery = await createFileOntologyWorkspace(
-      ontologyQueryArtifactSource,
-    );
+    ontologyQuery = await createFileOntologyWorkspace({
+      ...ontologyQueryArtifactSource,
+      reviewedStartupDocument,
+    });
   } else {
     const ontologyQueryArtifactRepository =
       createFileSystemOntologyQueryArtifactRepository({

@@ -4,6 +4,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { generateOntologyQueryIndexes } from "./generateOntologyQueryIndexes.js";
 import { readOntologySourceCatalog } from "./build/readOntologySourceCatalog.js";
 import { readOntologyOwnershipInventory } from "./build/readOntologyOwnershipInventory.js";
+import { readRepositoryActiveCore } from "./build/readRepositoryActiveCore.js";
 import {
   readLocalOntologyMcpServerConfiguration,
   runLocalOntologyMcpServer,
@@ -61,21 +62,26 @@ export async function runOntologyMcpDevelopment({
     });
   }
 
-  // Keep startup, readiness and signal handling in the same process and with
-  // the same listener owner used by the workspace's standalone executable.
+  const explicitSource =
+    sourceArguments.length ||
+    arguments_.includes("--refresh-index") ||
+    environment.UNIVERSAL_ONTOLOGY_QUERY_ROOT ||
+    environment.UNIVERSAL_ONTOLOGY_MCP_ONTOLOGY_FILE ||
+    environment.UNIVERSAL_ONTOLOGY_MCP_ONTOLOGY_ROOT;
+  const reviewedStartupDocument = explicitSource
+    ? undefined
+    : await readRepositoryActiveCore(projectRoot);
+
+  // The listener's first capture checks the review record before admitting a view.
   return runLocalOntologyMcpServer({
     environment,
-    arguments:
-      sourceArguments.length ||
-      arguments_.includes("--refresh-index") ||
-      environment.UNIVERSAL_ONTOLOGY_QUERY_ROOT ||
-      environment.UNIVERSAL_ONTOLOGY_MCP_ONTOLOGY_FILE ||
-      environment.UNIVERSAL_ONTOLOGY_MCP_ONTOLOGY_ROOT
-        ? sourceArguments
-        : [
-            "--ontology-file=" +
-              resolve(projectRoot, "src/universal/core/20260912"),
-          ],
+    arguments: reviewedStartupDocument
+      ? [
+          "--ontology-file=" +
+            resolve(projectRoot, reviewedStartupDocument.relativePath),
+        ]
+      : sourceArguments,
+    reviewedStartupDocument,
     configuration,
   });
 }
