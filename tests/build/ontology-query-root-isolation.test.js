@@ -204,19 +204,47 @@ test("native casing of a protected namespace stays protected across its child ju
   expect(await readdir(independent)).toEqual([]);
 });
 
-test("unresolved folded prefixes retain an explicit unverified disposition", async () => {
+test("native path ancestry protects a redirected source prefix", async () => {
+  const source = join(root, "packages");
+  const inner = join(source, "inner");
+  const independent = join(root, "independent");
+  const alias = join(root, "copied-packages");
+  await cp(join(root, "src"), source, { recursive: true });
+  await mkdir(inner);
+  await mkdir(independent);
+  const aliasKind = process.platform === "win32" ? "junction" : "dir";
+  await symlink(inner, alias, aliasKind);
+  await symlink(independent, join(inner, "mcp"), aliasKind);
   await expect(
     generateOntologyQueryIndexes({
       repositoryRoot: root,
-      sourceDirectory: join(root, "FuturePackages"),
-      outputDirectory: join(root, "futurepackages/local"),
+      sourceDirectory: source,
+      outputDirectory: join(alias, "mcp/v1"),
       workerCount: 1,
     }),
-  ).rejects.toMatchObject({ code: "ONTOLOGY_PUBLICATION_PATH_UNCERTAIN" });
-  await expect(readdir(join(root, ".sdlc"))).rejects.toMatchObject({
-    code: "ENOENT",
-  });
+  ).rejects.toThrow(/website source tree/iu);
+  expect(await readdir(independent)).toEqual([]);
 });
+
+test.each([
+  ["FuturePackages", "futurepackages"],
+  ["Straẞe", "Straße"],
+])(
+  "unresolved folded prefixes retain an unverified disposition (%s, %s)",
+  async (sourceName, outputName) => {
+    await expect(
+      generateOntologyQueryIndexes({
+        repositoryRoot: root,
+        sourceDirectory: join(root, sourceName),
+        outputDirectory: join(root, outputName, "local"),
+        workerCount: 1,
+      }),
+    ).rejects.toMatchObject({ code: "ONTOLOGY_PUBLICATION_PATH_UNCERTAIN" });
+    await expect(readdir(join(root, ".sdlc"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  },
+);
 
 test.each(["query-artifacts/v1", "dist/query/v1"])(
   "reverse public alias refuses local publication to %s",

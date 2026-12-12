@@ -97,8 +97,10 @@ function sameNativeAncestor(parent, path, identity, directory) {
 const prefix = (parent, child) =>
   parent.length <= child.length &&
   parent.every((part, index) => part === child[index]);
-const possibleName = (value) =>
+const uppercaseName = (value) =>
   value.normalize("NFC").toUpperCase().normalize("NFC");
+const lowercaseName = (value) =>
+  value.normalize("NFC").toLowerCase().normalize("NFC");
 function uncertain(message) {
   const error = new Error(message);
   error.code = "ONTOLOGY_PUBLICATION_PATH_UNCERTAIN";
@@ -130,9 +132,8 @@ async function containment(parent, child) {
         existingDepth === 0 &&
         parent.unresolvedComponents.length > 0 &&
         child.unresolvedComponents.length > 0 &&
-        prefix(
-          parent.unresolvedComponents.map(possibleName),
-          components.map(possibleName),
+        [uppercaseName, lowercaseName].some((fold) =>
+          prefix(parent.unresolvedComponents.map(fold), components.map(fold)),
         );
       return { contained: false, ambiguous };
     }

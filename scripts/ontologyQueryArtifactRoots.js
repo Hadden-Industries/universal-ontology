@@ -1,15 +1,18 @@
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, parse, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertOntologyQueryPublicationAllowed } from "./ontologyQueryPublicationOwnership.js";
 import {
-  inspectOntologyPublicationPath,
+  ontologyPublicationPathContains,
   ontologyPublicationPathsOverlap,
-  sameOntologyPublicationPath,
 } from "./ontologyPublicationPathIdentity.js";
 
 const LOCAL_ONTOLOGY_QUERY_ARTIFACT_DIRECTORY = "query-artifacts";
 export const LOCAL_ONTOLOGY_QUERY_ARTIFACT_ROOT = `${LOCAL_ONTOLOGY_QUERY_ARTIFACT_DIRECTORY}/v1`;
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
+
+function pathDepth(path) {
+  return path.slice(parse(path).root.length).split(sep).filter(Boolean).length;
+}
 
 async function lexicalContains(parent, child) {
   if (
@@ -17,23 +20,13 @@ async function lexicalContains(parent, child) {
     child.startsWith(parent.endsWith(sep) ? parent : parent + sep)
   )
     return true;
-  const path = relative(parent, child);
-  const foldedPrefix =
-    path === "" ||
-    (!isAbsolute(path) && path !== ".." && !path.startsWith(`..${sep}`));
-  if (!foldedPrefix) return false;
-  // Inspect the lexical prefix before any redirected descendant. A folded
-  // spelling alone does not establish that it names the protected namespace.
+  const steps = pathDepth(child) - pathDepth(parent);
+  if (steps <= 0) return false;
+  // Inspect the candidate prefix before following redirected descendants.
+  // Native containment accounts for casing and directory aliases.
   let ancestor = child;
-  for (let depth = path.split(sep).filter(Boolean).length; depth > 0; depth--)
-    ancestor = dirname(ancestor);
-  const [protectedRoot, observedAncestor] = await Promise.all([
-    inspectOntologyPublicationPath(parent),
-    inspectOntologyPublicationPath(ancestor),
-  ]);
-  if (protectedRoot.kind === "missing" && observedAncestor.kind === "missing")
-    return ontologyPublicationPathsOverlap(parent, ancestor);
-  return sameOntologyPublicationPath(protectedRoot, observedAncestor);
+  for (let depth = steps; depth > 0; depth--) ancestor = dirname(ancestor);
+  return ontologyPublicationPathContains(parent, ancestor);
 }
 
 async function assertSeparateTrees(
