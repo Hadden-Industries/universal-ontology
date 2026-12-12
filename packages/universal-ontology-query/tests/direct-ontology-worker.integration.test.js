@@ -239,7 +239,9 @@ test("an overdue queued request expires before dispatch even when worker replies
     const expired = expect(queued).rejects.toMatchObject({
       errorCode: "QUERY_DEADLINE_EXCEEDED",
     });
-    clock.mockReturnValue(15001);
+    // The executing reply arrives before its deadline. By the time the
+    // dispatcher inspects the queue, the next request has expired.
+    clock.mockReturnValueOnce(14999).mockReturnValue(15001);
     worker.release();
     expect((await active).matches).toHaveLength(1);
     await expired;
@@ -253,6 +255,48 @@ test("an overdue queued request expires before dispatch even when worker replies
     await workspace.close();
   }
 });
+
+test.each([false, true])(
+  "an overdue executing reply retires its view before queued dispatch (cancelled=%s)",
+  async (cancelled) => {
+    const workspace = await createFileOntologyWorkspace({ file: fixture });
+    const worker = workers.at(-1);
+    const clock = jest.spyOn(performance, "now").mockReturnValue(0);
+    try {
+      worker.hold();
+      const started = worker.nextStart();
+      const controller = new AbortController();
+      const active = workspace.request(
+        "resolve",
+        { name: "record" },
+        controller.signal,
+      );
+      await started;
+      const activeResult = expect(active).rejects.toMatchObject({
+        errorCode: cancelled ? "QUERY_CANCELLED" : "QUERY_DEADLINE_EXCEEDED",
+      });
+      if (cancelled) {
+        controller.abort();
+        await activeResult;
+      }
+
+      clock.mockReturnValue(1000);
+      const sibling = workspace.request("resolve", { name: "record" });
+      const siblingResult = expect(sibling).rejects.toMatchObject({
+        errorCode: "UNKNOWN_ONTOLOGY_RELEASE",
+      });
+      clock.mockReturnValue(15001);
+      worker.release();
+
+      await Promise.all([activeResult, siblingResult]);
+      expect(worker.dispatched).toHaveLength(2);
+      expect(workspace.list().ontologies).toEqual([]);
+    } finally {
+      worker.release();
+      await workspace.close();
+    }
+  },
+);
 
 test("argument getters cannot bypass cancellation or the eight-call admission limit", async () => {
   const workspace = await createFileOntologyWorkspace({ file: fixture });

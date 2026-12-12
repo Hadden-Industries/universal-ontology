@@ -60,6 +60,10 @@ function startViewWorker(onStop) {
     }
     return stopped;
   }
+  function expireExecuting(call) {
+    settleCaller(call, new OntologyQueryError("QUERY_DEADLINE_EXCEEDED"));
+    void stop({ urgent: true, errorCode: "UNKNOWN_ONTOLOGY_RELEASE" });
+  }
   function pump() {
     if (stopped || active || !queue.length) return;
     // Worker replies can run before expired timer callbacks after a parent
@@ -100,6 +104,10 @@ function startViewWorker(onStop) {
   worker.on("message", (msg) => {
     if (!active || msg.id !== active.id) return;
     const call = active;
+    if (call.expiresAt <= performance.now()) {
+      expireExecuting(call);
+      return;
+    }
     active = undefined;
     release(call);
     settleCaller(
@@ -151,10 +159,13 @@ function startViewWorker(onStop) {
         };
         // Admission owns the deadline. Draining or queued work never resets it.
         call.timer = setTimeout(() => {
-          settleCaller(call, new OntologyQueryError("QUERY_DEADLINE_EXCEEDED"));
           if (active === call) {
-            void stop({ urgent: true, errorCode: "UNKNOWN_ONTOLOGY_RELEASE" });
+            expireExecuting(call);
           } else {
+            settleCaller(
+              call,
+              new OntologyQueryError("QUERY_DEADLINE_EXCEEDED"),
+            );
             const index = queue.indexOf(call);
             if (index !== -1) queue.splice(index, 1);
             release(call);
