@@ -6,13 +6,14 @@ import {
   rm,
   access,
   symlink,
+  cp,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { jest } from "@jest/globals";
 import { createFullVersions } from "../../scripts/createFullVersions.js";
 import { reverseObjectMembers } from "../fixtures/json/reverseObjectMembers.js";
@@ -285,6 +286,84 @@ test("missing local imports stop generation and leave no usable receipt", async 
         ),
       ),
     ).rejects.toMatchObject({ code: "ENOENT" });
+  }));
+
+test("website admission dependencies invalidate their isolated native producer receipt when bytes change", async () =>
+  fixture(async ({ options }) => {
+    const producer = await mkdtemp(join(tmpdir(), "uo-producer-inputs-"));
+    const source = fileURLToPath(new URL("../../", import.meta.url));
+    const controls = [
+      "scripts/ontologyQueryArtifactRoots.js",
+      "scripts/ontologyQueryPublicationOwnership.js",
+      "scripts/ontologyPublicationPathIdentity.js",
+      "vite.config.mjs",
+    ];
+    try {
+      for (const relative of [
+        "scripts",
+        "docs/import-closure",
+        "package.json",
+        "package-lock.json",
+        "vite.config.mjs",
+        "src/ontologyCsv.js",
+        "src/ontologyViewModel.js",
+      ]) {
+        const target = join(producer, relative);
+        await mkdir(dirname(target), { recursive: true });
+        await cp(join(source, relative), target, { recursive: true });
+      }
+      await symlink(
+        join(source, "node_modules"),
+        join(producer, "node_modules"),
+        process.platform === "win32" ? "junction" : "dir",
+      );
+      const { createFullVersions: produce } = await import(
+        pathToFileURL(join(producer, "scripts/createFullVersions.js")).href
+      );
+      const { verifyFullOntologyBuild: verify } = await import(
+        pathToFileURL(join(producer, "scripts/build/fullOntologyAssets.js"))
+          .href
+      );
+      const receipt = await produce(options);
+      expect(receipt.producer.files["query/package.json"]).toMatch(
+        /^[a-f0-9]{64}$/u,
+      );
+      expect(
+        Object.keys(receipt.producer.files).some((path) =>
+          path.startsWith("query/src/"),
+        ),
+      ).toBe(true);
+      expect(
+        Object.keys(receipt.producer.files).some((path) =>
+          /^query\/(?:tests|docs)\//u.test(path),
+        ),
+      ).toBe(false);
+      await expect(verify(options)).resolves.toBeDefined();
+      for (const relative of controls) {
+        const path = join(producer, relative);
+        const original = await readFile(path);
+        expect(receipt.producer.files[relative]).toBe(
+          createHash("sha256").update(original).digest("hex"),
+        );
+        await writeFile(
+          path,
+          Buffer.concat([
+            original,
+            Buffer.from("\n// isolated producer-byte change\n"),
+          ]),
+        );
+        await expect(verify(options)).rejects.toThrow("producer changed");
+        await writeFile(path, original);
+      }
+      expect(
+        Object.hasOwn(
+          receipt.producer.files,
+          "scripts/generateOntologyQueryIndexes.js",
+        ),
+      ).toBe(false);
+    } finally {
+      await rm(producer, { recursive: true, force: true });
+    }
   }));
 
 test("unknown stale outputs and tampered required files are refused", async () =>

@@ -7,40 +7,28 @@ import {
   readdir,
   link,
   unlink,
+  opendir,
+  stat,
 } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseOntologyQueryCatalogBytes } from "universal-ontology-query/artifacts";
+import {
+  parseOntologyQueryCatalogBytes,
+  MAX_ONTOLOGY_QUERY_CATALOG_BYTE_LENGTH,
+} from "universal-ontology-query/artifacts";
 import { createFileSystemOntologyQueryArtifactRepository } from "universal-ontology-query/repositories/file-system";
 import { resolveOutputPath } from "./build/sourceInventory.js";
-import { inspectOntologyPublicationPath } from "./ontologyPublicationPathIdentity.js";
+import {
+  inspectOntologyPublicationPath,
+  sameOntologyPublicationPath,
+  ontologyPublicationPathsOverlap,
+  ontologyPublicationPathContains,
+} from "./ontologyPublicationPathIdentity.js";
 
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 const contains = (parent, child) =>
   parent === child ||
   child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
-const nativeContains = (parent, child) => {
-  const path = relative(parent, child);
-  return (
-    path === "" ||
-    (!isAbsolute(path) && path !== ".." && !path.startsWith(`..${sep}`))
-  );
-};
-const overlap = (left, right) => {
-  if (
-    contains(left.physicalPath, right.physicalPath) ||
-    contains(right.physicalPath, left.physicalPath)
-  )
-    return true;
-  // Missing Windows components may later resolve to the same case-insensitive
-  // tree. Conflicts stay conservative; permitted overrides use strict identity.
-  return (
-    process.platform === "win32" &&
-    (left.unresolvedComponents.length || right.unresolvedComponents.length) &&
-    (nativeContains(left.physicalPath, right.physicalPath) ||
-      nativeContains(right.physicalPath, left.physicalPath))
-  );
-};
 const directory = (root) =>
   join(root, ".sdlc/runtime/ontology-query-publications");
 const defaultRepositoryRoot = fileURLToPath(new URL("../", import.meta.url));
@@ -53,11 +41,11 @@ export async function resolveOntologyQueryPublicationRepositoryRoot({
   if (repositoryRoot)
     return (await inspectOntologyPublicationPath(repositoryRoot)).physicalPath;
   const root = await inspectOntologyPublicationPath(defaultRepositoryRoot);
-  const target = await inspectOntologyPublicationPath(outputDirectory);
-  return nativeContains(
-    resolve(defaultRepositoryRoot),
-    resolve(outputDirectory),
-  ) || nativeContains(root.physicalPath, target.physicalPath)
+  return contains(resolve(defaultRepositoryRoot), resolve(outputDirectory)) ||
+    (await ontologyPublicationPathContains(
+      defaultRepositoryRoot,
+      outputDirectory,
+    ))
     ? root.physicalPath
     : undefined;
 }
@@ -85,7 +73,7 @@ async function releaseAdmissionMutex(
   token,
   written,
   primary,
-  active,
+  cleanupActive,
 ) {
   try {
     await mutex.close();
@@ -100,12 +88,32 @@ async function releaseAdmissionMutex(
   } catch (error) {
     let failure = primary ? recoveryError(primary, error) : error;
     try {
-      if (active?.fd >= 0) await active.close();
+      await cleanupActive?.();
     } catch (cleanup) {
       failure = recoveryError(failure, cleanup);
     }
     throw failure;
   }
+}
+
+async function releaseActiveToken(active, path, token) {
+  let failure;
+  try {
+    const observed = JSON.parse(await readFile(path, "utf8"));
+    if (observed.token !== token)
+      throw new Error(
+        "Publication writer identity changed; ownership evidence retained.",
+      );
+  } catch (error) {
+    failure = error;
+  }
+  try {
+    await active.close();
+  } catch (error) {
+    failure = failure ? recoveryError(failure, error) : error;
+  }
+  if (failure) throw failure;
+  await unlink(path);
 }
 
 async function exists(path) {
@@ -146,12 +154,106 @@ async function claims(root) {
 }
 
 async function catalogAt(root) {
-  if (!(await exists(join(root, "catalog.json")))) return undefined;
+  const path = join(root, "catalog.json");
+  const entry = await exists(path);
+  if (!entry) return undefined;
+  if (!entry.isFile() || entry.isSymbolicLink())
+    throw new Error("Unverified linked or nonregular legacy catalog.");
+  if (entry.size > MAX_ONTOLOGY_QUERY_CATALOG_BYTE_LENGTH) {
+    const handle = await open(path, "r");
+    try {
+      const prefix = Buffer.alloc(4096);
+      const { bytesRead } = await handle.read(prefix, 0, prefix.length, 0);
+      if (
+        /^\s*\{\s*"queryArtifactKind"\s*:\s*"universal_ontology_query_catalog"/u.test(
+          prefix.subarray(0, bytesRead).toString("utf8"),
+        )
+      )
+        throw new Error(
+          "Oversized legacy query catalog cannot establish publication ownership.",
+        );
+      return undefined;
+    } finally {
+      await handle.close();
+    }
+  }
   const repository = createFileSystemOntologyQueryArtifactRepository({
     queryRoot: root,
   });
   const bytes = await repository.readOntologyQueryCatalog();
+  let probe;
+  try {
+    probe = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch (error) {
+    if (
+      /^\s*\{\s*"queryArtifactKind"\s*:\s*"universal_ontology_query_catalog"/u.test(
+        Buffer.from(bytes).toString("utf8"),
+      )
+    )
+      throw new Error("Unverified legacy query catalog bytes.", {
+        cause: error,
+      });
+    return undefined;
+  }
+  if (probe?.queryArtifactKind !== "universal_ontology_query_catalog")
+    return undefined;
   return { document: parseOntologyQueryCatalogBytes(bytes), bytes, repository };
+}
+
+const websiteLocations = (root) => [
+  root,
+  join(root, "query"),
+  join(root, "query/v1"),
+  join(root, "query/v1/catalog.json"),
+];
+
+async function knownProducer(path, records) {
+  const owners = new Set();
+  for (const record of records)
+    if (await ontologyPublicationPathContains(record.root, path))
+      owners.add(record.producer);
+  if (owners.size > 1)
+    throw new Error("Conflicting publication ownership evidence.");
+  return owners.values().next().value;
+}
+
+/** Stream legacy output metadata; never materialize an unbounded file tree.
+ * Valid query catalogs are already bounded to1MiB by their native format.
+ * Fifty thousand entries matches the repository's native census admission;
+ * exhausting migration proof refuses ownership rather than truncating it.
+ */
+async function* nestedCatalogRoots(root) {
+  let entries = 0;
+  const visited = new Set();
+  async function* walk(directory) {
+    let metadata;
+    try {
+      metadata = await stat(directory, { bigint: true });
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      return;
+    }
+    if (!metadata.isDirectory()) return;
+    const key =
+      metadata.dev && metadata.ino
+        ? `${metadata.dev}:${metadata.ino}`
+        : (await inspectOntologyPublicationPath(directory)).physicalPath;
+    if (visited.has(key)) return;
+    visited.add(key);
+    for await (const entry of await opendir(directory, { bufferSize: 16 })) {
+      if (++entries > 50000)
+        throw new Error(
+          "Legacy publication inventory exceeds bounded admission; select an independent output root.",
+        );
+      if (entry.isSymbolicLink())
+        throw new Error(
+          "Unverified linked legacy publication data; select an independent output root.",
+        );
+      if (entry.isDirectory()) yield* walk(join(directory, entry.name));
+      else if (entry.isFile() && entry.name === "catalog.json") yield directory;
+    }
+  }
+  yield* walk(root);
 }
 
 function isLocalCatalog(catalog) {
@@ -188,21 +290,44 @@ async function hasWebsiteLayout(root, catalog) {
   }
 }
 
-async function checkLegacy(producer, target, root) {
+async function checkLegacy(producer, target, root, records) {
   if (producer === "website") {
-    if (await catalogAt(target))
-      throw new Error(
-        "Website output conflicts with an existing direct query catalog; preserve it and select an independent output root.",
-      );
-    const catalog = await catalogAt(join(target, "query/v1"));
-    if (catalog && !(await hasWebsiteLayout(target, catalog)))
+    const conventional = join(target, "query/v1");
+    for await (const catalogRoot of nestedCatalogRoots(target)) {
+      const known = await knownProducer(catalogRoot, records);
+      if (known === "local")
+        throw new Error(
+          "Website output conflicts with an owned local catalog tree.",
+        );
+      if (known === "website") continue;
+      const catalog = await catalogAt(catalogRoot);
+      if (!catalog) continue;
+      if (
+        sameOntologyPublicationPath(
+          await inspectOntologyPublicationPath(conventional),
+          await inspectOntologyPublicationPath(catalogRoot),
+        ) &&
+        (await hasWebsiteLayout(target, catalog))
+      )
+        continue;
       throw new Error(
         "Website output conflicts with an existing local or unverified query catalog; preserve it and select an independent output root.",
       );
+    }
     return;
   }
   for (let ancestor = target; ; ancestor = dirname(ancestor)) {
-    const catalog = await catalogAt(join(ancestor, "query/v1"));
+    const catalogRoot = join(ancestor, "query/v1");
+    const known = await knownProducer(catalogRoot, records);
+    if (known === "local") {
+      if (ancestor === root || dirname(ancestor) === ancestor) break;
+      continue;
+    }
+    if (known === "website")
+      throw new Error(
+        "Local query output conflicts with an owned website route.",
+      );
+    const catalog = await catalogAt(catalogRoot);
     if (catalog && !isLocalCatalog(catalog.document))
       throw new Error(
         "Local query output conflicts with an existing website or unverified query route; select an independent root.",
@@ -225,25 +350,50 @@ async function inspectAdmission(
   const target = await inspectOntologyPublicationPath(outputDirectory);
   if (!["directory", "missing"].includes(target.kind))
     throw new Error("Publication output must be a directory.");
-  const control = await inspectOntologyPublicationPath(directory(root));
-  if (overlap(target, control))
+  const control = directory(root);
+  if (await ontologyPublicationPathsOverlap(outputDirectory, control))
     throw new Error("Publication output overlaps private ownership metadata.");
   if (
     producer === "website" &&
     sourceDirectory &&
-    overlap(await inspectOntologyPublicationPath(sourceDirectory), control)
+    (await ontologyPublicationPathsOverlap(sourceDirectory, control))
   )
     throw new Error("Website source tree overlaps private ownership metadata.");
   const records = await claims(root);
   let recognized = false;
+  let claimRoot = target.physicalPath;
   for (const record of records) {
-    const other = await inspectOntologyPublicationPath(record.root);
-    if (!overlap(target, other)) continue;
+    const candidateLocations =
+      producer === "website"
+        ? websiteLocations(outputDirectory)
+        : [outputDirectory];
+    const recordLocations =
+      record.producer === "website"
+        ? websiteLocations(record.root)
+        : [record.root];
+    let intersects = false;
+    for (const candidate of candidateLocations) {
+      for (const location of recordLocations)
+        if (await ontologyPublicationPathsOverlap(candidate, location)) {
+          intersects = true;
+          break;
+        }
+      if (intersects) break;
+    }
+    if (!intersects) continue;
     if (record.producer !== producer)
       throw new Error(
         `Publication output conflicts with an owned ${record.producer} output tree.`,
       );
-    if (other.physicalPath === target.physicalPath) recognized = true;
+    if (
+      sameOntologyPublicationPath(
+        await inspectOntologyPublicationPath(record.root),
+        target,
+      )
+    ) {
+      recognized = true;
+      claimRoot = record.root;
+    }
     if (
       checkActive &&
       (await exists(join(directory(root), `${digest(record.root)}.active`)))
@@ -252,8 +402,9 @@ async function inspectAdmission(
         "Publication output already has an active writer; preserve its ownership metadata.",
       );
   }
-  if (!recognized) await checkLegacy(producer, target.physicalPath, root);
-  return { root, target: target.physicalPath };
+  if (!recognized)
+    await checkLegacy(producer, target.physicalPath, root, records);
+  return { root, target: target.physicalPath, claimRoot };
 }
 
 /** Read-only companion-root admission; absence of activation is never owner proof. */
@@ -287,6 +438,7 @@ export async function beginOntologyQueryPublication(options) {
   let mutexWritten = false;
   let active;
   let activePath;
+  let cleanupActive;
   let primary;
   try {
     await mutex.writeFile(
@@ -294,15 +446,16 @@ export async function beginOntologyQueryPublication(options) {
     );
     mutexWritten = true;
     const admitted = await inspectAdmission(options, true);
-    const key = digest(admitted.target);
+    const key = digest(admitted.claimRoot);
     activePath = join(controls, `${key}.active`);
     active = await open(activePath, "wx");
     const token = randomUUID();
+    cleanupActive = () => releaseActiveToken(active, activePath, token);
     await active.writeFile(`${JSON.stringify({ token, pid: process.pid })}\n`);
     const record = {
       version: 1,
       producer: options.producer,
-      root: admitted.target,
+      root: admitted.claimRoot,
     };
     const recordPath = join(controls, `${key}.json`);
     if (!(await exists(recordPath))) {
@@ -324,39 +477,25 @@ export async function beginOntologyQueryPublication(options) {
         });
       }
     }
-    let released = false;
     return {
       async release() {
-        if (released) return;
-        released = true;
-        let failure;
-        try {
-          const observed = JSON.parse(await readFile(activePath, "utf8"));
-          if (observed.token !== token)
-            throw new Error(
-              "Publication writer identity changed; ownership evidence retained.",
-            );
-        } catch (error) {
-          failure = error;
-        }
-        try {
-          await active.close();
-        } catch (error) {
-          failure = failure ? recoveryError(failure, error) : error;
-        }
-        if (failure) throw failure;
-        await unlink(activePath);
+        const owned = cleanupActive;
+        cleanupActive = undefined;
+        await owned?.();
       },
     };
   } catch (error) {
     primary = error;
+    const owned = cleanupActive;
+    cleanupActive = undefined;
     try {
-      await active?.close();
+      if (owned) await owned();
+      else await active?.close();
     } catch (cleanup) {
       primary = recoveryError(primary, cleanup);
     }
-    // Admission failures can leave incomplete custody evidence. Never remove
-    // an existing active file that this invocation failed to acquire.
+    // Fully written owned tokens are disposed after failed admission. Partial,
+    // changed or unreadable evidence stays protected and the primary survives.
     throw primary;
   } finally {
     await releaseAdmissionMutex(
@@ -365,7 +504,7 @@ export async function beginOntologyQueryPublication(options) {
       mutexToken,
       mutexWritten,
       primary,
-      active,
+      cleanupActive,
     );
   }
 }

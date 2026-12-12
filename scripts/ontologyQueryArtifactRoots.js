@@ -1,70 +1,39 @@
-import { lstat, realpath } from "node:fs/promises";
-import {
-  basename,
-  dirname,
-  isAbsolute,
-  relative,
-  resolve,
-  sep,
-} from "node:path";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertOntologyQueryPublicationAllowed } from "./ontologyQueryPublicationOwnership.js";
+import { ontologyPublicationPathsOverlap } from "./ontologyPublicationPathIdentity.js";
 
 const LOCAL_ONTOLOGY_QUERY_ARTIFACT_DIRECTORY = "query-artifacts";
 export const LOCAL_ONTOLOGY_QUERY_ARTIFACT_ROOT = `${LOCAL_ONTOLOGY_QUERY_ARTIFACT_DIRECTORY}/v1`;
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
-
-async function resolveExistingAncestor(path) {
-  try {
-    return await realpath(path);
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-    let entry;
-    try {
-      entry = await lstat(path);
-    } catch (inspectionError) {
-      if (inspectionError.code !== "ENOENT") throw inspectionError;
-    }
-    // A dangling link is an existing filesystem decision, not a missing path
-    // suffix. Refuse it instead of inventing a physical location beneath its
-    // lexical parent; later mkdir calls could otherwise make the alias live.
-    if (entry?.isSymbolicLink())
-      throw new Error(
-        "Output isolation cannot be established through a dangling path alias.",
-        { cause: error },
-      );
-    const parent = dirname(path);
-    if (parent === path) throw error;
-    return resolve(await resolveExistingAncestor(parent), basename(path));
-  }
-}
-
-function contains(parent, child) {
-  const path = relative(parent, child);
-  return (
-    path === "" ||
-    (!isAbsolute(path) && path !== ".." && !path.startsWith(`..${sep}`))
-  );
-}
 
 async function assertSeparateTrees(
   outputDirectory,
   protectedDirectory,
   message,
 ) {
-  const lexicalOutput = resolve(outputDirectory);
-  const lexicalProtected = resolve(protectedDirectory);
   if (
-    contains(lexicalProtected, lexicalOutput) ||
-    contains(lexicalOutput, lexicalProtected)
+    await ontologyPublicationPathsOverlap(outputDirectory, protectedDirectory)
   )
     throw new Error(message);
-  const [output, protectedRoot] = await Promise.all([
-    resolveExistingAncestor(lexicalOutput),
-    resolveExistingAncestor(lexicalProtected),
-  ]);
-  if (contains(protectedRoot, output) || contains(output, protectedRoot))
-    throw new Error(message);
+}
+
+/** Refuse website writes into either the selected or default authored source tree. */
+export async function assertWebsiteSourceOutputSeparation({
+  outputDirectory,
+  repositoryRoot: suppliedRoot,
+  sourceDirectory,
+}) {
+  const root = suppliedRoot ?? repositoryRoot;
+  for (const source of new Set([
+    resolve(root, "src"),
+    ...(sourceDirectory ? [resolve(sourceDirectory)] : []),
+  ]))
+    await assertSeparateTrees(
+      outputDirectory,
+      source,
+      "Website output must be separate from the website source tree.",
+    );
 }
 
 /** Refuse local publication into the public tree, including existing aliases.
@@ -121,6 +90,11 @@ export async function assertPublicOntologyOutputDestination({
   sourceDirectory,
 }) {
   const root = suppliedRoot ?? repositoryRoot;
+  await assertWebsiteSourceOutputSeparation({
+    outputDirectory,
+    repositoryRoot: root,
+    sourceDirectory,
+  });
   // The lexical parent protects every local profile; each established profile
   // also needs its own physical comparison when it redirects outside the parent.
   for (const localPath of [

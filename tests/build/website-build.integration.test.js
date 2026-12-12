@@ -329,15 +329,32 @@ test.each(["release-worK", "release-work/NotCreated"])(
         ".sdlc/runtime/policy-reports/full-ontology-build.json",
         "retained receipt",
       );
-      await expect(
-        runViteConfiguration(
-          { ...fixture, outputDirectory },
-          {
-            configureOnly: true,
-            outputOverride: join(fixture.root, destination),
-          },
-        ),
-      ).rejects.toThrow(/output override/iu);
+      const selected = await stat(outputDirectory, { bigint: true });
+      let observed;
+      try {
+        observed = await stat(join(fixture.root, destination), {
+          bigint: true,
+        });
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+      if (observed && (!selected.ino || !observed.ino))
+        throw new Error(
+          "Native directory identity is required for the output-alias regression.",
+        );
+      const sameTarget =
+        observed &&
+        selected.dev === observed.dev &&
+        selected.ino === observed.ino;
+      const configured = runViteConfiguration(
+        { ...fixture, outputDirectory },
+        {
+          configureOnly: true,
+          outputOverride: join(fixture.root, destination),
+        },
+      );
+      if (sameTarget) await expect(configured).resolves.toBeDefined();
+      else await expect(configured).rejects.toThrow(/output override/iu);
       expect(await readFile(receipt, "utf8")).toBe("retained receipt");
       expect(
         await readFile(join(outputDirectory, "sentinel.txt"), "utf8"),

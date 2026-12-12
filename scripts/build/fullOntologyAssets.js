@@ -22,6 +22,7 @@ import {
   sep,
 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { findPackageJSON } from "node:module";
 import { isDeepStrictEqual } from "node:util";
 import { IRI, OWLOntologyLoaderConfiguration } from "owlapi/model";
 import { OWLManager } from "owlapi/apibinding";
@@ -236,12 +237,16 @@ async function producerEvidence() {
   const paths = [
     "package.json",
     "package-lock.json",
+    "vite.config.mjs",
     "docs/import-closure/contract.v1.json",
     "scripts/materializeImportClosure.js",
     "scripts/createFullVersions.js",
     "scripts/verifyFullOntologyBuild.js",
     "scripts/rdfXmlToJsonLd.js",
     "scripts/jsonLdToCsv.js",
+    "scripts/ontologyQueryArtifactRoots.js",
+    "scripts/ontologyQueryPublicationOwnership.js",
+    "scripts/ontologyPublicationPathIdentity.js",
     "src/ontologyCsv.js",
     "src/ontologyViewModel.js",
   ];
@@ -252,6 +257,25 @@ async function producerEvidence() {
   const files = {};
   for (const path of paths.sort(binarySort))
     files[path] = digest(await readFile(resolve(repository, path)));
+  // Query projection and catalog admission both consume this production
+  // workspace. Its exports manifest and src bytes participate; tests/docs do not.
+  const queryManifest = findPackageJSON(
+    import.meta.resolve("universal-ontology-query/artifacts"),
+  );
+  const queryRoot = dirname(queryManifest);
+  files["query/package.json"] = digest(await readFile(queryManifest));
+  async function captureQuerySource(folder) {
+    for (const entry of await readdir(folder, { withFileTypes: true })) {
+      const path = resolve(folder, entry.name);
+      if (entry.isSymbolicLink())
+        throw new Error("Linked query producer source");
+      if (entry.isDirectory()) await captureQuerySource(path);
+      else if (entry.isFile())
+        files[`query/${relative(queryRoot, path).split(sep).join("/")}`] =
+          digest(await readFile(path));
+    }
+  }
+  await captureQuerySource(resolve(queryRoot, "src"));
   // CSV projection consumes a workspace package independently of OWLAPI.
   const projectionSource = dirname(
     fileURLToPath(import.meta.resolve("universal-ontology-projection-policy")),

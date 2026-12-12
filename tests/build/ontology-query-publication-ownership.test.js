@@ -7,6 +7,8 @@ import {
   writeFile,
   lstat,
   symlink,
+  rename,
+  realpath,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -23,6 +25,30 @@ import { jest } from "@jest/globals";
 
 // Some cases execute two complete native Vite builds in child processes.
 jest.setTimeout(30000);
+
+async function fileLinkAvailable() {
+  const probe = await mkdtemp(join(tmpdir(), "uo-owner-file-link-"));
+  try {
+    await writeFile(join(probe, "target"), "native file-link capability");
+    try {
+      await symlink(join(probe, "target"), join(probe, "link"), "file");
+      return true;
+    } catch (error) {
+      if (
+        process.platform !== "win32" ||
+        !["EPERM", "EACCES"].includes(error.code)
+      )
+        throw error;
+      console.warn(
+        `Native file links unavailable (${error.code}); recorded v1 directory-alias fallback will be asserted.`,
+      );
+      return false;
+    }
+  } finally {
+    await rm(probe, { recursive: true, force: true });
+  }
+}
+const supportsFileLink = await fileLinkAvailable();
 
 let root;
 const controls = () => join(root, ".sdlc/runtime/ontology-query-publications");
@@ -188,7 +214,7 @@ test("missing Windows roots keep conservative conflict ownership despite case va
             : "preview/query/v1",
         ),
       }),
-    ).rejects.toThrow(/conflict/iu);
+    ).rejects.toThrow(/conflict|cannot be verified/iu);
   } finally {
     await lease.release();
   }
@@ -234,7 +260,7 @@ test("omitted authority coordinates this module's checkout while leaving externa
       producer: "local",
       outputDirectory: inside,
     }),
-  ).toMatchObject({ root: scopedRoot });
+  ).toMatchObject({ root: await realpath(scopedRoot) });
   const first = await scoped.beginOntologyQueryPublication({
     producer: "local",
     outputDirectory: inside,
@@ -364,17 +390,22 @@ test.each(["buildStart", "closeBundle"])(
     await expect(compile(await website(), hook)).rejects.toThrow(
       new RegExp(`fixture ${hook} failure`, "u"),
     );
-    expect(
-      (await readdir(controls())).filter((name) => name.endsWith(".active")),
-    ).toEqual([]);
     if (hook === "buildStart") {
+      expect(
+        (await readdir(controls())).filter((name) => name.endsWith(".active")),
+      ).toEqual([]);
       await compile(await website());
       expect(
         (await readdir(controls())).filter((name) => name.endsWith(".active")),
       ).toEqual([]);
     } else {
-      // The failing observer prevents the other producer's post finalizer.
-      // Its lock is foreign recovery evidence, not this lease's cleanup scope.
+      // The full writer never finalized, so both protocols retain their
+      // ownership evidence. Reentry must stop before any receipt mutation.
+      const active = (await readdir(controls())).filter((name) =>
+        name.endsWith(".active"),
+      );
+      expect(active).toHaveLength(1);
+      const activeBytes = await readFile(join(controls(), active[0]));
       const reports = join(root, ".sdlc/runtime/policy-reports");
       const lock = (await readdir(reports)).find(
         (name) => name.startsWith("full-build-") && name.endsWith(".lock"),
@@ -384,7 +415,7 @@ test.each(["buildStart", "closeBundle"])(
       const receipt = join(reports, "full-ontology-build.json");
       await writeFile(receipt, "observer-retained receipt bytes");
       const receiptIdentity = await lstat(receipt, { bigint: true });
-      await expect(compile(await website())).rejects.toThrow(/EEXIST/iu);
+      await expect(compile(await website())).rejects.toThrow(/active writer/iu);
       expect(await readFile(receipt, "utf8")).toBe(
         "observer-retained receipt bytes",
       );
@@ -394,9 +425,7 @@ test.each(["buildStart", "closeBundle"])(
       expect((await lstat(join(reports, lock), { bigint: true })).ino).toBe(
         lockIdentity.ino,
       );
-      expect(
-        (await readdir(controls())).filter((name) => name.endsWith(".active")),
-      ).toEqual([]);
+      expect(await readFile(join(controls(), active[0]))).toEqual(activeBytes);
     }
   },
 );
@@ -411,4 +440,136 @@ test("website source selection cannot publish private custody records", async ()
     }),
   ).rejects.toThrow(/source tree overlaps private ownership metadata/iu);
   await expect(lstat(controls())).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test.each(["query", "v1"])(
+  "recorded website %s aliases retain route ownership",
+  async (segment) => {
+    await compile(await website());
+    const site = join(root, "preview");
+    const shared = join(root, "shared");
+    const alias =
+      segment === "query" ? join(site, "query") : join(site, "query/v1");
+    await rename(alias, shared);
+    await symlink(
+      shared,
+      alias,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const outputDirectory = segment === "query" ? join(shared, "v1") : shared;
+    const catalog = await readFile(join(outputDirectory, "catalog.json"));
+    await expect(
+      generateOntologyQueryIndexes({
+        repositoryRoot: root,
+        sourceDirectory: join(root, "src"),
+        outputDirectory,
+        workerCount: 1,
+        ownershipInventory: { sha256: "a".repeat(64), modules: [] },
+      }),
+    ).rejects.toThrow(/website|conflict|owned/iu);
+    expect(
+      await readFile(
+        join(alias, segment === "query" ? "v1/catalog.json" : "catalog.json"),
+      ),
+    ).toEqual(catalog);
+  },
+);
+
+test("nested legacy local catalogs below arbitrary website roots are preserved", async () => {
+  const outputDirectory = join(root, "preview/mcp");
+  await generateOntologyQueryIndexes({
+    repositoryRoot: root,
+    sourceDirectory: join(root, "src"),
+    outputDirectory,
+    workerCount: 1,
+    ownershipInventory: { sha256: "a".repeat(64), modules: [] },
+  });
+  const catalog = await readFile(join(outputDirectory, "catalog.json"));
+  await rm(controls(), { recursive: true });
+  await expect((async () => compile(await website()))()).rejects.toThrow(
+    /local|unverified|conflict/iu,
+  );
+  expect(await readFile(join(outputDirectory, "catalog.json"))).toEqual(
+    catalog,
+  );
+});
+
+test("unrelated catalog.json files do not acquire a legacy query-producer identity", async () => {
+  await put(
+    join(root, "preview/data/catalog.json"),
+    '{"product":"unrelated metadata"}\n',
+  );
+  await compile(await website());
+  expect((await lstat(join(queryRoot(), "catalog.json"))).isFile()).toBe(true);
+});
+
+test("known plain local roots outrank the legacy website heuristic for disjoint refreshes", async () => {
+  const first = join(root, "artifacts/query/v1");
+  const second = join(root, "artifacts/second");
+  await generateOntologyQueryIndexes({
+    repositoryRoot: root,
+    sourceDirectory: join(root, "src"),
+    outputDirectory: first,
+    workerCount: 1,
+  });
+  const before = await readFile(join(first, "catalog.json"));
+  await generateOntologyQueryIndexes({
+    repositoryRoot: root,
+    sourceDirectory: join(root, "src"),
+    outputDirectory: second,
+    workerCount: 1,
+  });
+  expect(await readFile(join(first, "catalog.json"))).toEqual(before);
+  expect((await lstat(join(second, "catalog.json"))).isFile()).toBe(true);
+});
+
+test(
+  supportsFileLink
+    ? "recorded website catalog file aliases retain route ownership"
+    : "file-link unavailable: recorded v1 alias fallback retains route ownership",
+  async () => {
+    await compile(await website());
+    const siteRoot = join(root, "preview/query/v1");
+    const shared = join(root, "shared");
+    let outputDirectory;
+    if (supportsFileLink) {
+      await mkdir(shared);
+      await rename(
+        join(siteRoot, "catalog.json"),
+        join(shared, "catalog.json"),
+      );
+      await symlink(
+        join(shared, "catalog.json"),
+        join(siteRoot, "catalog.json"),
+        "file",
+      );
+      outputDirectory = shared;
+    } else {
+      await rename(siteRoot, shared);
+      await symlink(shared, siteRoot, "junction");
+      outputDirectory = shared;
+    }
+    const catalog = await readFile(join(outputDirectory, "catalog.json"));
+    await expect(
+      generateOntologyQueryIndexes({
+        repositoryRoot: root,
+        sourceDirectory: join(root, "src"),
+        outputDirectory,
+        workerCount: 1,
+        ownershipInventory: { sha256: "a".repeat(64), modules: [] },
+      }),
+    ).rejects.toThrow(/website|conflict|owned/iu);
+    expect(await readFile(join(siteRoot, "catalog.json"))).toEqual(catalog);
+  },
+);
+
+test("malformed plausible legacy v2 data is retained rather than treated as unrelated metadata", async () => {
+  const path = join(root, "preview/mcp/catalog.json");
+  const bytes =
+    '{"queryArtifactKind":"universal_ontology_query_catalog","queryArtifactFormatVersion":2,"releases":';
+  await put(path, bytes);
+  await expect((async () => compile(await website()))()).rejects.toThrow(
+    /legacy query catalog|catalog.*invalid|unverified/iu,
+  );
+  expect(await readFile(path, "utf8")).toBe(bytes);
 });

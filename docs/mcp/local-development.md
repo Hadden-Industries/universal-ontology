@@ -196,16 +196,21 @@ The [local installation guide](local-installation.md#select-a-local-source-or-sw
 
 For an existing filesystem installation, regenerate with `npm run generate:ontology-indexes`, change its selected root from `dist/query/v1` to `<repository>/query-artifacts/v1`, and restart the server.
 Explicit independent roots remain supported.
-The repository `npm run serve:mcp-stdio` launcher selects this absolute local root when filesystem mode is requested; command-line and environment roots still take precedence.
+The repository `npm run serve:mcp-stdio` launcher selects this absolute local root when filesystem mode is requested.
+Explicit command-line and environment roots take precedence.
 The separately distributed executable retains its HTTP default and relative `dist/query/v1` filesystem fallback.
-An active-publication query requires ownership-policy evidence; a public catalog without that evidence reports `QUERY_CAPABILITY_UNAVAILABLE` instead of claiming no active release.
+An active-publication query requires ownership-policy evidence.
+Public catalogs with no ownership evidence return `QUERY_CAPABILITY_UNAVAILABLE`.
 
 Website and local publication record their selected trees privately under `.sdlc/runtime/ontology-query-publications/`.
-Those derived ownership records keep explicit custom roots separate without changing public artifacts or the version-2 catalog.
-Admission refuses overlapping producers and fails promptly when another admission or same-tree writer is active; disjoint admitted trees can proceed independently.
-Normal completion and failure release only the current writer's active token.
+These private records bind each explicit output tree to its producer.
+Admission refuses overlapping producers and a second active writer on the same tree.
+Disjoint admitted trees can publish concurrently.
+Each writer releases its own active token after confirmed completion or recovery.
+If cleanup fails after the catalog becomes live, generation returns the published catalog and reports the outstanding cleanup separately.
 Other producers retain their own locks and receipt recovery evidence.
-After forced termination, inspect the recorded producer/process and retained output before removing any proven-abandoned lock; unknown or changed ownership evidence is retained.
+After forced termination, inspect the recorded producer, process and retained output before removing any proven-abandoned lock.
+Keep ownership evidence when the writer identity or output state is uncertain.
 The producer assignment remains after failure, so an opposite producer must use an independent root unless the existing output and its ownership record receive an explicit cleanup disposition.
 
 ## Local runner configuration

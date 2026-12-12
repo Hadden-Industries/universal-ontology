@@ -570,30 +570,40 @@ test("preserved symlink roots cannot select a different source tree", async () =
   ).rejects.toThrow(/output override/iu);
 });
 
-test("Windows Unicode folding cannot admit a missing output override", async () => {
+test("Kelvin output spelling follows the native filesystem identity", async () => {
   const outputDirectory = join(root, "release-work");
   const differentDirectory = join(root, "release-wor\u212a");
   await mkdir(outputDirectory);
-  await expect(lstat(differentDirectory)).rejects.toMatchObject({
-    code: "ENOENT",
-  });
+  const selected = await lstat(outputDirectory, { bigint: true });
+  let observed;
+  try {
+    observed = await lstat(differentDirectory, { bigint: true });
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  if (observed && (!selected.ino || !observed.ino))
+    throw new Error(
+      "Native directory identity is required for the Kelvin regression.",
+    );
+  const sameTarget =
+    observed && selected.dev === observed.dev && selected.ino === observed.ino;
   const config = await createWebsiteConfig({
     command: "build",
     mode: "production",
     repositoryDirectory: root,
     outputDirectory,
   });
-  await expect(
-    resolveConfig(
-      {
-        ...config,
-        configFile: false,
-        build: { ...config.build, outDir: differentDirectory },
-      },
-      "build",
-      "production",
-    ),
-  ).rejects.toThrow(/output override/iu);
+  const configured = resolveConfig(
+    {
+      ...config,
+      configFile: false,
+      build: { ...config.build, outDir: differentDirectory },
+    },
+    "build",
+    "production",
+  );
+  if (sameTarget) await expect(configured).resolves.toBeDefined();
+  else await expect(configured).rejects.toThrow(/output override/iu);
 });
 
 test("unresolved output components must match the factory spelling exactly", async () => {

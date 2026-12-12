@@ -5,6 +5,11 @@ import { posix } from "node:path";
 import { resolveOutputPath } from "./sourceInventory.js";
 import { createOntologyBuildAssets } from "./ontologyAssets.js";
 import { createOntologyXmiDownloadBindings } from "./ontologyXmiDownloads.js";
+import { assertWebsiteSourceOutputSeparation } from "../ontologyQueryArtifactRoots.js";
+import {
+  beginOntologyQueryPublication,
+  releaseOntologyQueryPublication,
+} from "../ontologyQueryPublicationOwnership.js";
 import {
   beginFullOntologyBuild,
   completeFullOntologyBuild,
@@ -138,21 +143,60 @@ export function globalHeadPlugin({ partialPath }) {
   };
 }
 
-export function ontologyAssetsPlugin({ ontologySources, fullOntologyContext }) {
-  let state;
-  let receipt;
-  let writesCompleted = false;
-  async function release() {
-    if (!state) return;
-    const owned = state;
-    state = undefined;
-    await endFullOntologyBuild(owned);
+/** Retain the build's causal root alongside an independently failed cleanup. */
+function custodyRecoveryError(primary, recovery) {
+  return new AggregateError(
+    [primary, recovery],
+    `${primary.message}; website custody cleanup failed: ${recovery.message}`,
+    { cause: primary },
+  );
+}
+
+/** Own generation and custody for each native Vite environment invocation.
+ * A missing close callback leaves the full lock and publication token intact;
+ * only this invocation's verified finalization/abort can release its custody.
+ */
+export function ontologyAssetsPlugin({
+  ontologySources,
+  fullOntologyContext,
+  publicationContext,
+}) {
+  const invocations = new WeakMap();
+  async function finish(invocation) {
+    if (!invocation || invocation.closed || invocation.uncertain) return;
+    if (invocation.finishing) return invocation.finishing;
+    invocation.finishing = (async () => {
+      try {
+        if (invocation.fullState) {
+          await endFullOntologyBuild(invocation.fullState);
+          invocation.fullState = undefined;
+        }
+        if (invocation.publication) {
+          await releaseOntologyQueryPublication(
+            invocation.publication,
+            invocation.primaryError,
+          );
+          invocation.publication = undefined;
+        }
+        invocation.closed = true;
+      } catch (error) {
+        invocation.uncertain = true;
+        if (
+          invocation.primaryError &&
+          error !== invocation.primaryError &&
+          error.cause !== invocation.primaryError
+        )
+          throw custodyRecoveryError(invocation.primaryError, error);
+        throw error;
+      }
+    })();
+    return invocation.finishing;
   }
   return {
     name: "universal-ontology-generated-assets",
     transformIndexHtml: {
       order: "post",
-      handler() {
+      handler(_html, context) {
         // The master page serves multiple ontology routes. Embed explicit build
         // associations rather than inferring artifact availability from a URL.
         return [
@@ -160,43 +204,71 @@ export function ontologyAssetsPlugin({ ontologySources, fullOntologyContext }) {
             tag: "script",
             attrs: { id: "ontology-xmi-exports", type: "application/json" },
             children: JSON.stringify(
-              createOntologyXmiDownloadBindings(receipt),
+              // During a build Vite invokes HTML transforms from its native
+              // environment's HTML generation hook; dev has no build receipt.
+              createOntologyXmiDownloadBindings(
+                context.bundle
+                  ? invocations.get(this.environment)?.receipt
+                  : undefined,
+              ),
             ).replaceAll("<", "\\u003c"),
             injectTo: "head",
           },
         ];
       },
     },
-    async buildStart() {
-      writesCompleted = false;
-      try {
-        if (fullOntologyContext)
-          state = await beginFullOntologyBuild(fullOntologyContext);
-        const assets = await createOntologyBuildAssets({
-          ontologySources,
-          fullOntologyContext: fullOntologyContext
-            ? {
-                ...fullOntologyContext,
-                onReceipt: (value) => {
-                  receipt = value;
-                },
-              }
-            : undefined,
-        });
-        if (fullOntologyContext)
-          await checkFullOntologyOutputPaths(
-            fullOntologyContext,
-            assets.keys(),
-          );
-        for (const [fileName, source] of assets)
-          this.emitFile({ type: "asset", fileName, source });
-      } catch (error) {
-        await release();
-        throw error;
-      }
+    buildStart: {
+      order: "pre",
+      sequential: true,
+      async handler() {
+        const invocation = { writesCompleted: false };
+        invocations.set(this.environment, invocation);
+        try {
+          if (publicationContext) {
+            await assertWebsiteSourceOutputSeparation(publicationContext);
+            invocation.publication = await beginOntologyQueryPublication({
+              producer: "website",
+              ...publicationContext,
+            });
+          }
+          if (fullOntologyContext)
+            invocation.fullState =
+              await beginFullOntologyBuild(fullOntologyContext);
+          const assets = await createOntologyBuildAssets({
+            ontologySources,
+            fullOntologyContext: fullOntologyContext
+              ? {
+                  ...fullOntologyContext,
+                  onReceipt: (value) => {
+                    invocation.receipt = value;
+                  },
+                }
+              : undefined,
+          });
+          if (fullOntologyContext)
+            await checkFullOntologyOutputPaths(
+              fullOntologyContext,
+              assets.keys(),
+            );
+          for (const [fileName, source] of assets)
+            this.emitFile({ type: "asset", fileName, source });
+        } catch (error) {
+          invocation.primaryError = error;
+          await finish(invocation);
+          throw error;
+        }
+      },
     },
     async buildEnd(error) {
-      if (error) await release();
+      const invocation = invocations.get(this.environment);
+      if (error && invocation) {
+        invocation.primaryError ??= error;
+        await finish(invocation);
+      }
+    },
+    renderError(error) {
+      const invocation = invocations.get(this.environment);
+      if (invocation) invocation.primaryError ??= error;
     },
     // Vite calls close even when bundle.write fails. This ordered sentinel runs
     // only after the preceding output writers completed successfully.
@@ -204,19 +276,34 @@ export function ontologyAssetsPlugin({ ontologySources, fullOntologyContext }) {
       order: "post",
       sequential: true,
       handler() {
-        writesCompleted = true;
+        const invocation = invocations.get(this.environment);
+        if (invocation) invocation.writesCompleted = true;
       },
     },
     closeBundle: {
       order: "post",
       sequential: true,
       async handler() {
-        if (!state) return;
-        try {
-          if (writesCompleted) await completeFullOntologyBuild(state, receipt);
-        } finally {
-          await release();
+        const invocation = invocations.get(this.environment);
+        if (!invocation || invocation.closed || invocation.uncertain) return;
+        let finalizationError;
+        if (
+          invocation.fullState &&
+          invocation.writesCompleted &&
+          !invocation.primaryError
+        ) {
+          try {
+            await completeFullOntologyBuild(
+              invocation.fullState,
+              invocation.receipt,
+            );
+          } catch (error) {
+            invocation.primaryError = error;
+            finalizationError = error;
+          }
         }
+        await finish(invocation);
+        if (finalizationError) throw finalizationError;
       },
     },
   };

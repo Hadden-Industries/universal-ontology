@@ -1,4 +1,11 @@
-import { mkdir, rename, unlink, writeFile, readFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  rename,
+  unlink,
+  writeFile,
+  readFile,
+} from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { dirname, resolve, relative, isAbsolute, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -19,6 +26,27 @@ import {
   inventorySourceTree,
   resolveOutputPath,
 } from "./build/sourceInventory.js";
+
+/** Use the same unlinked path layout required by the filesystem query reader. */
+async function assertUnlinkedArtifactPaths(outputDirectory, relativePaths) {
+  const root = resolve(outputDirectory);
+  const checked = new Set();
+  async function check(path) {
+    if (checked.has(path)) return;
+    if (path !== root) await check(dirname(path));
+    try {
+      if ((await lstat(path)).isSymbolicLink())
+        throw new Error(
+          "Ontology query artifact paths cannot use symbolic links.",
+        );
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    checked.add(path);
+  }
+  for (const relativePath of relativePaths)
+    await check(resolveOutputPath(root, relativePath));
+}
 
 async function writeImmutableArtifact({
   outputDirectory,
@@ -137,13 +165,20 @@ export async function generateOntologyQueryIndexes({
       checkPublicationOwnership: false,
     });
 
+  await assertUnlinkedArtifactPaths(
+    outputDirectory,
+    artifactContentsByRelativePath.keys(),
+  );
   const publication = await beginOntologyQueryPublication({
     producer: "local",
     outputDirectory,
     repositoryRoot,
   });
-  let primary;
   try {
+    await assertUnlinkedArtifactPaths(
+      outputDirectory,
+      artifactContentsByRelativePath.keys(),
+    );
     // Every immutable object is made durable before catalog publication. A
     // failure therefore leaves the preceding catalog complete and queryable.
     for (const [relativePath, content] of artifactContentsByRelativePath) {
@@ -160,14 +195,19 @@ export async function generateOntologyQueryIndexes({
 
     await assertSourcesUnchanged();
     await publishCatalogAtomically({ outputDirectory, catalogContent });
-
-    return catalog;
   } catch (error) {
-    primary = error;
+    await releaseOntologyQueryPublication(publication, error);
     throw error;
-  } finally {
-    await releaseOntologyQueryPublication(publication, primary);
   }
+  try {
+    await releaseOntologyQueryPublication(publication);
+  } catch (error) {
+    process.emitWarning(
+      `The ontology query catalog was published at "${resolve(outputDirectory)}". Publication cleanup is unverified. ${error.message}`,
+      { code: "ONTOLOGY_QUERY_PUBLICATION_CLEANUP_UNVERIFIED" },
+    );
+  }
+  return catalog;
 }
 
 function parseCommandLineArguments(arguments_) {

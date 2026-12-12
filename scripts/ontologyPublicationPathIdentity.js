@@ -1,6 +1,12 @@
 import { lstat, realpath } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 
+function nativeIdentity(observed) {
+  return observed.ino !== 0n
+    ? { device: observed.dev.toString(), inode: observed.ino.toString() }
+    : null;
+}
+
 /** Resolve existing components natively and retain the exact spelling of the rest. */
 export async function inspectOntologyPublicationPath(path) {
   let ancestor = resolve(path);
@@ -38,13 +44,7 @@ export async function inspectOntologyPublicationPath(path) {
       return {
         physicalPath: join(existingCanonicalPath, ...unresolvedComponents),
         existingCanonicalPath,
-        ancestorIdentity:
-          observed.dev && observed.ino
-            ? {
-                device: observed.dev.toString(),
-                inode: observed.ino.toString(),
-              }
-            : null,
+        ancestorIdentity: nativeIdentity(observed),
         unresolvedComponents,
         kind,
       };
@@ -78,4 +78,113 @@ export function sameOntologyPublicationPath(left, right) {
       leftIdentity.inode === rightIdentity.inode
     );
   return left.existingCanonicalPath === right.existingCanonicalPath;
+}
+
+function sameNativeAncestor(parent, path, identity, directory) {
+  if (
+    (parent.unresolvedComponents.length || parent.kind === "directory") &&
+    directory &&
+    parent.ancestorIdentity &&
+    identity
+  )
+    return (
+      parent.ancestorIdentity.device === identity.device &&
+      parent.ancestorIdentity.inode === identity.inode
+    );
+  return parent.existingCanonicalPath === path;
+}
+
+const prefix = (parent, child) =>
+  parent.length <= child.length &&
+  parent.every((part, index) => part === child[index]);
+const possibleName = (value) =>
+  value.normalize("NFC").toUpperCase().normalize("NFC");
+function uncertain(message) {
+  const error = new Error(message);
+  error.code = "ONTOLOGY_PUBLICATION_PATH_UNCERTAIN";
+  return error;
+}
+
+async function containment(parent, child) {
+  let current = child.existingCanonicalPath;
+  let identity = child.ancestorIdentity;
+  const components = [...child.unresolvedComponents];
+  let existingDepth = 0;
+  let unverified = !parent.ancestorIdentity;
+  for (;;) {
+    if (
+      sameNativeAncestor(
+        parent,
+        current,
+        identity,
+        existingDepth > 0 ||
+          child.kind === "directory" ||
+          child.unresolvedComponents.length > 0,
+      )
+    ) {
+      if (prefix(parent.unresolvedComponents, components))
+        return { contained: true };
+      // Only genuinely unresolved components lack a native lookup decision.
+      // Folded spellings identify uncertainty, never filesystem identity.
+      const ambiguous =
+        existingDepth === 0 &&
+        parent.unresolvedComponents.length > 0 &&
+        child.unresolvedComponents.length > 0 &&
+        prefix(
+          parent.unresolvedComponents.map(possibleName),
+          components.map(possibleName),
+        );
+      return { contained: false, ambiguous };
+    }
+    if (!identity) unverified = true;
+    const ancestor = dirname(current);
+    if (ancestor === current) return { contained: false, unverified };
+    components.unshift(basename(current));
+    current = ancestor;
+    const observed = await lstat(current, { bigint: true });
+    if (!observed.isDirectory() || observed.isSymbolicLink())
+      throw new Error("Publication ancestry changed during native inspection.");
+    identity = nativeIdentity(observed);
+    existingDepth++;
+  }
+}
+
+/** Prove equal/native-ancestor membership, including bind aliases and exact missing suffixes.
+ * Unobservable native identity or potentially equivalent unresolved names refuse admission.
+ */
+export async function ontologyPublicationPathContains(parentPath, childPath) {
+  const [parent, child] = await Promise.all([
+    inspectOntologyPublicationPath(parentPath),
+    inspectOntologyPublicationPath(childPath),
+  ]);
+  const relation = await containment(parent, child);
+  if (relation.ambiguous || relation.unverified)
+    throw uncertain(
+      "Publication containment cannot be verified for unresolved aliases or unavailable native identity.",
+    );
+  return relation.contained;
+}
+
+/** Prove namespace overlap from native directory ancestry and exact missing suffixes.
+ * Distinct file hard links remain distinct replaceable entries; folded names never prove identity.
+ */
+export async function ontologyPublicationPathsOverlap(leftPath, rightPath) {
+  const [left, right] = await Promise.all([
+    inspectOntologyPublicationPath(leftPath),
+    inspectOntologyPublicationPath(rightPath),
+  ]);
+  const first = await containment(left, right);
+  if (first.contained) return true;
+  const second = await containment(right, left);
+  if (second.contained) return true;
+  if (
+    first.ambiguous ||
+    second.ambiguous ||
+    first.unverified ||
+    second.unverified
+  )
+    throw uncertain(
+      "Publication separation cannot be verified for unresolved aliases or unavailable native identity.",
+    );
+  return false;
 }

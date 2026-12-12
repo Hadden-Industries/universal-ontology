@@ -7,10 +7,6 @@ import { viteStaticCopy } from "vite-plugin-static-copy";
 import { inventorySourceTree } from "./sourceInventory.js";
 import { assertPublicOntologyOutputDestination } from "../ontologyQueryArtifactRoots.js";
 import {
-  beginOntologyQueryPublication,
-  releaseOntologyQueryPublication,
-} from "../ontologyQueryPublicationOwnership.js";
-import {
   inspectOntologyPublicationPath,
   sameOntologyPublicationPath,
 } from "../ontologyPublicationPathIdentity.js";
@@ -111,14 +107,6 @@ export async function createWebsiteConfig({
     command,
     preserveUnchanged: !requireEmptyOutput,
   });
-  let publication;
-  let primaryBuildError;
-  async function releasePublication(primary) {
-    const owned = publication;
-    publication = undefined;
-    if (owned) await releaseOntologyQueryPublication(owned, primary);
-  }
-
   return {
     root: sourceDirectory,
     base: "/ontology/",
@@ -146,25 +134,6 @@ export async function createWebsiteConfig({
       {
         name: "universal-ontology-query-output-isolation",
         enforce: "pre",
-        buildStart: {
-          order: "pre",
-          sequential: true,
-          async handler() {
-            if (command === "build")
-              publication = await beginOntologyQueryPublication({
-                producer: "website",
-                outputDirectory: canonicalOutputDirectory,
-                repositoryRoot: canonicalRepositoryDirectory,
-                sourceDirectory: canonicalSourceDirectory,
-              });
-          },
-        },
-        async buildEnd(error) {
-          if (error) {
-            primaryBuildError = error;
-            await releasePublication(error);
-          }
-        },
         async configResolved(config) {
           // Vite merges CLI overrides after this factory returns. Its final
           // outDir is relative to the resolved root and must be checked before
@@ -238,6 +207,14 @@ export async function createWebsiteConfig({
       globalHeadPlugin({ partialPath: headPartialPath }),
       ontologyAssetsPlugin({
         ontologySources: inventory.ontologySources,
+        publicationContext:
+          command === "build"
+            ? {
+                outputDirectory: canonicalOutputDirectory,
+                repositoryRoot: canonicalRepositoryDirectory,
+                sourceDirectory: canonicalSourceDirectory,
+              }
+            : undefined,
         fullOntologyContext:
           command === "build"
             ? {
@@ -257,19 +234,6 @@ export async function createWebsiteConfig({
             }),
           ]
         : []),
-      {
-        name: "universal-ontology-query-publication-release",
-        closeBundle: {
-          // Product writes have settled before close. Release our token before
-          // observer close failures can prevent later hooks; the durable role
-          // still excludes the opposite producer and other owners keep locks.
-          order: "pre",
-          sequential: true,
-          async handler() {
-            await releasePublication(primaryBuildError);
-          },
-        },
-      },
     ],
   };
 }
