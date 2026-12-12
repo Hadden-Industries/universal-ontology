@@ -307,6 +307,50 @@ describe("native Git PR check selection", () => {
   );
 
   test.each([
+    "scripts/build/readOntologyOwnershipInventory.js",
+    "policy/activation.ttl",
+    "core/catalog-v001.xml",
+    "extended/catalog-v001.xml",
+    "reference-data/catalog-v001.xml",
+    "iso-iec11179-3/catalog-v001.xml",
+    "core/universal-core.owl",
+    "extended/universal-extended.owl",
+    "reference-data/reference-data.owl",
+    "iso-31073/iso-31073.owl",
+    "iso-iec11179-3/iso-iec11179-3.owl",
+    "src/universal/core/2026-01-01",
+    "src/iso/31073/2026-01-01",
+    "src/iso-iec/11179/-3/2026-01-01",
+    "src/external/local-target.owl",
+  ])("Python consumer input %s selects both native families", (path) => {
+    write(path);
+    commit([path]);
+    const plan = corePlan();
+    expect(plan.scopes.python_tests).toBe(true);
+    expect(plan.scopes.python_setup_tests).toBe(true);
+    expect(plan.requiredJobs).toContain("development");
+  });
+
+  test.each(["delete", "rename", "mixed"])(
+    "%s catalog input retains its Python consumers",
+    (operation) => {
+      const path = "core/catalog-v001.xml";
+      write(path);
+      base = commit([path]);
+      if (operation === "delete") unlinkSync(join(root, path));
+      else if (operation === "rename")
+        renameSync(join(root, path), join(root, "core/renamed-catalog.xml"));
+      else {
+        write(path, "changed catalog\n");
+        write("docs/example.md");
+      }
+      commit(["core", ...(operation === "mixed" ? ["docs"] : [])]);
+      expect(corePlan().scopes.python_tests).toBe(true);
+      expect(corePlan().scopes.python_setup_tests).toBe(true);
+    },
+  );
+
+  test.each([
     "tests/test_set_up_mcp_servers.py",
     "tests/test_editing_policy_rendering.py",
     "tests/test_website_publication_cli.py",
@@ -799,7 +843,7 @@ describe("native Git PR check selection", () => {
     ["scripts/formatEditingPolicyMarkdown.mjs", ["python_tests"]],
     ["docs/development.md", []],
     ["src/ontology.js", []],
-    ["core/universal-core.owl", []],
+    ["core/universal-core.owl", ["python_tests"]],
     ["docs/plans/sdlc-improvements/wp3/check_planning_package.py", []],
   ])("the full Python suite runs for %s: %j", (path, selected) => {
     write(path);

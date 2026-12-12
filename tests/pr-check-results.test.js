@@ -272,6 +272,9 @@ test.each([
   "stale-plan",
   "extra-result",
   "selected-internal-skip",
+  "selected-python-only-failure",
+  "selected-python-only-cancelled",
+  "selected-python-only-missing",
   "selected-node-backed-skip",
   "selected-node-backed-failure",
   "selected-node-backed-cancelled",
@@ -304,6 +307,7 @@ test.each([
     env.GITHUB_OUTPUT = join(root, "output");
     if (
       scenario === "selected-internal-skip" ||
+      scenario.startsWith("selected-python-only-") ||
       scenario.startsWith("selected-node-backed-")
     ) {
       plan.scopes.python_tests = true;
@@ -336,9 +340,11 @@ test.each([
           ),
         ),
       );
-      if (scenario === "selected-node-backed-missing") {
+      if (scenario.endsWith("-missing")) {
         const incomplete = JSON.parse(env.PR_CHECK_RESULTS);
-        delete incomplete["python-node-tests"];
+        delete incomplete[
+          plan.scopes.python_setup_tests ? "python-node-tests" : "python-tests"
+        ];
         env.PR_CHECK_RESULTS = JSON.stringify(incomplete);
       }
     } else env.PR_CHECK_RESULTS = JSON.stringify(needs);

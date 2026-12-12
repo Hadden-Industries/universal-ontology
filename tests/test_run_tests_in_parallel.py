@@ -182,6 +182,26 @@ class NativeModuleFamiliesTest(unittest.TestCase):
             self.runner.PYTHON_ONLY_MODULES & self.runner.NODE_BACKED_MODULES
         )
 
+    def test_real_consumer_inventory_selects_catalog_and_ownership_bridge(self):
+        """Keep the real Node bridge outside the Python-only execution family."""
+        tests_dir = REPOSITORY_ROOT / "tests"
+        pure = self.runner.discover_units(
+            tests_dir, "test_*.py", "module", "python-only"
+        )
+        backed = self.runner.discover_units(
+            tests_dir, "test_*.py", "module", "node-backed"
+        )
+        self.assertIn("test_import_catalogs", {unit[0] for unit in pure})
+        self.assertNotIn(
+            "test_ontology_ownership_inventory", {unit[0] for unit in pure}
+        )
+        self.assertIn("test_ontology_ownership_inventory", {unit[0] for unit in backed})
+        all_units = self.runner.discover_units(tests_dir, "test_*.py", "module")
+        self.assertEqual(
+            sorted(unit[0] for unit in all_units),
+            sorted(unit[0] for unit in pure + backed),
+        )
+
     def test_empty_native_module_is_a_failure_even_with_other_passing_work(self):
         (self.tests_dir / "test_empty_native.py").write_text(
             "import unittest\n", encoding="utf-8"

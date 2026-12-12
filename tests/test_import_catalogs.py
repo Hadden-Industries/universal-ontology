@@ -8,8 +8,10 @@ re-pins imports without touching the catalogs fails here.
 """
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from xml.etree import ElementTree
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
@@ -128,6 +130,53 @@ class ImportCatalogTest(unittest.TestCase):
                     closure,
                     f"{catalog} owned entries differ from the import closure",
                 )
+
+
+class CatalogFailureSensitivityTest(unittest.TestCase):
+    """Exercise the real catalog checks with controlled missing and stale entries."""
+
+    def test_missing_and_stale_entries_are_detected(self):
+        version = OWNED_PREFIX + "universal/core/20260101"
+        with tempfile.TemporaryDirectory(prefix="uo-catalog-contract-") as directory:
+            root = Path(directory)
+            working = "extended/universal-extended.owl"
+            (root / "extended").mkdir()
+            artifact = root / "src/universal/core/20260101"
+            artifact.parent.mkdir(parents=True)
+            artifact.write_text(
+                '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/>'
+            )
+            (root / working).write_text(
+                '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" '
+                'xmlns:owl="http://www.w3.org/2002/07/owl#">'
+                f'<owl:Ontology><owl:imports rdf:resource="{version}"/></owl:Ontology></rdf:RDF>'
+            )
+            catalog = root / "extended/catalog-v001.xml"
+            consumer = ImportCatalogTest()
+            consumer.modules = {working: None}
+            with patch(f"{__name__}.REPOSITORY_ROOT", root):
+                catalog.write_text(
+                    '<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog"/>'
+                )
+                self.assertNotIn(version, catalog.read_text())
+                with self.assertRaisesRegex(AssertionError, "lacks an entry"):
+                    consumer.test_every_owned_import_in_the_closure_has_a_local_catalog_entry()
+                entry = f'<uri name="{version}" uri="../src/universal/core/20260101"/>'
+                catalog.write_text(
+                    '<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog">'
+                    + entry
+                    + "</catalog>"
+                )
+                consumer.test_every_owned_import_in_the_closure_has_a_local_catalog_entry()
+                consumer.test_catalog_entries_for_owned_versions_are_not_stale()
+                catalog.write_text(
+                    catalog.read_text().replace(
+                        "</catalog>",
+                        f'<uri name="{OWNED_PREFIX}universal/core/20250101" uri="stale"/></catalog>',
+                    )
+                )
+                with self.assertRaisesRegex(AssertionError, "owned entries differ"):
+                    consumer.test_catalog_entries_for_owned_versions_are_not_stale()
 
 
 if __name__ == "__main__":

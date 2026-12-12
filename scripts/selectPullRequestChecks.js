@@ -198,6 +198,8 @@ export const CHECK_INPUTS = {
   ],
   // The whole Python unit suite: every Python source, test and fixture, plus the
   // interpreter, locked requirements, launcher and workflow that execute it.
+  // The ownership bridge and catalog/import inputs also feed Python consumers;
+  // ontology policy checks alone do not execute those native test modules.
   python_tests: [
     ...COMMON_INPUTS,
     ".markdown-quality.json",
@@ -211,6 +213,17 @@ export const CHECK_INPUTS = {
     "scripts/runRepositoryPython.js",
     "scripts/verifyFullOntologyBuild.js",
     "scripts/build/fullOntologyAssets.js",
+    "scripts/build/readOntologyOwnershipInventory.js",
+    "policy/activation.ttl",
+    "core",
+    "extended",
+    "reference-data",
+    "iso-31073",
+    "iso-iec11179-3",
+    "src/universal",
+    "src/iso",
+    "src/iso-iec",
+    "src/external",
     ":(glob)scripts/**/*.py",
     ":(glob)tests/**/*.py",
     "tests/fixtures",
