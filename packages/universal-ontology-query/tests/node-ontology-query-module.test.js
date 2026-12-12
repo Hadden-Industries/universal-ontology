@@ -192,6 +192,47 @@ test("coalesces cold operations and cancels pending discovery on close", async (
   }
 });
 
+test("hashes and parses the same bytes when the repository reuses its buffer", async () => {
+  const { july, september, generations, ontologyQueryArtifactRepository } =
+    await createSwitchableCatalogs();
+  expect(september).toHaveLength(july.length);
+  const reusable = Buffer.alloc(july.length + 2).subarray(1, july.length + 1);
+  july.copy(reusable);
+  const createQuery = () =>
+    createNodeOntologyQueryModule({
+      ontologyQueryArtifactRepository: {
+        ...ontologyQueryArtifactRepository,
+        async readOntologyQueryCatalog({ catalogSha256 } = {}) {
+          return catalogSha256 ? generations.get(catalogSha256) : reusable;
+        },
+      },
+    });
+  const live = createQuery();
+  const restarted = createQuery();
+  try {
+    const pending = live.searchOntologyEntities({
+      queryText: "Person",
+      ontologyReleaseSelection: coreSelection,
+      graphSelection: "source_graph",
+    });
+    await Promise.resolve();
+    september.copy(reusable);
+    const { snapshotRef, resolvedOntologyReleases } = await pending;
+    expect(snapshotRef.catalogSha256).toBe(
+      calculateOntologyQueryArtifactSha256(july),
+    );
+    expect(resolvedOntologyReleases[0].versionTag).toBe("20260714");
+    const replay = await restarted.getOntologyEntityContext({
+      entityIdentifier: personContext.entityIdentifier,
+      snapshotRef,
+      depth: 0,
+    });
+    expect(replay.snapshotRef).toEqual(snapshotRef);
+  } finally {
+    await Promise.all([live.close(), restarted.close()]);
+  }
+});
+
 test("retries abandoned or invalid discovery without publishing it", async () => {
   const { july, september, ontologyQueryArtifactRepository } =
     await createSwitchableCatalogs();

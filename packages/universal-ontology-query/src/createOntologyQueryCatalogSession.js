@@ -6,6 +6,17 @@ import {
   OntologyQueryError,
 } from "./ontologyQueryErrors.js";
 
+function copyCatalogBytes(bytes) {
+  if (ArrayBuffer.isView(bytes))
+    return new Uint8Array(
+      bytes.buffer,
+      bytes.byteOffset,
+      bytes.byteLength,
+    ).slice();
+  if (bytes instanceof ArrayBuffer) return bytes.slice(0);
+  throw new TypeError("Ontology query catalog requires binary data.");
+}
+
 /** Own the validated discovery generation and coalesce concurrent catalog reads. */
 export function createOntologyQueryCatalogSession(repository) {
   const discovery = Symbol("discovery catalog");
@@ -32,11 +43,14 @@ export function createOntologyQueryCatalogSession(repository) {
         signal,
         async executeOperation({ signal: readSignal }) {
           try {
-            const bytes = await repository.readOntologyQueryCatalog({
+            const received = await repository.readOntologyQueryCatalog({
               signal: readSignal,
               ...(catalogSha256 ? { catalogSha256 } : {}),
             });
             readSignal.throwIfAborted();
+            // Both the digest and parsed catalog must describe the same
+            // bytes if the repository reuses its buffer during hashing.
+            const bytes = copyCatalogBytes(received);
             const sha256 = await calculateSha256(bytes);
             readSignal.throwIfAborted();
             if (catalogSha256 && sha256 !== catalogSha256)
