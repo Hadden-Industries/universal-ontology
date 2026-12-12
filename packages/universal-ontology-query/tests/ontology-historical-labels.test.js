@@ -306,6 +306,13 @@ test("the published ISO edition 3 v1 document retains original definition eviden
         .sort();
     expect(definitions(artifact)).not.toHaveLength(0);
     expect(definitions(raw)).toEqual(definitions(artifact));
+    const distinctOntologyIri = documentProjectionPolicy({
+      ontologyIRI: oxigraph.namedNode(`http://standards.iso.org/${series}/`),
+      versionIRI: oxigraph.namedNode(`http://standards.iso.org/${series}/v1`),
+    });
+    expect(distinctOntologyIri.interpretation).toBe(
+      "unverified_release_metadata",
+    );
     for (const other of [
       `http://standards.iso.org/${series}/v2`,
       `${base}core/v1`,

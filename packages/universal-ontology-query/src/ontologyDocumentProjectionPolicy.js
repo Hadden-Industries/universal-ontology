@@ -29,6 +29,7 @@ export function documentProjectionPolicy({ ontologyIRI, versionIRI }) {
     : "";
   const namedEditionThree =
     historicalIdentity &&
+    !ontology.endsWith("/") &&
     series === "iso-iec/11179/-3/ed-3" &&
     version === "v1";
   if (
