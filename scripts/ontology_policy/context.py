@@ -174,8 +174,17 @@ def build_validation_graph(
         for subject in context.subjects(UOC.ownedBy, None)
         if isinstance(subject, URIRef)
     }
+    named_axiom_sources: dict[URIRef, set[URIRef]] = {}
     for source in sources:
-        for referrer, gone in deleted_subject_referrers(source, deleted, named_owned):
+        for axiom, annotated_source in source.graph.subject_objects(
+            OWL.annotatedSource
+        ):
+            if isinstance(axiom, URIRef) and isinstance(annotated_source, URIRef):
+                named_axiom_sources.setdefault(axiom, set()).add(annotated_source)
+    for source in sources:
+        for referrer, gone in deleted_subject_referrers(
+            source, deleted, named_owned, named_axiom_sources
+        ):
             context.add((referrer, UOC.refersToDeleted, gone))
 
     union = Graph()

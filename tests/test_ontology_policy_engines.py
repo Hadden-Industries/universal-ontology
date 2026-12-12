@@ -47,7 +47,48 @@ def jena_runtime_or_skip(test: unittest.TestCase) -> JenaRuntime:
         test.skipTest(f"second engine not provisioned: {exc}")
 
 
+def deletion_fact_probe():
+    """Test-only obligation that exposes deletion facts to each native engine."""
+    return Graph().parse(
+        data="""
+@prefix sh: <http://www.w3.org/ns/shacl#>.
+@prefix uoc: <https://haddenindustries.com/ontology/policy/context#>.
+@prefix uop: <https://haddenindustries.com/ontology/policy#>.
+<urn:test:deletion-fact> a sh:NodeShape; sh:targetSubjectsOf uoc:refersToDeleted;
+    uop:requirementId "TEST-DELETION-FACT";
+    sh:property <urn:test:deletion-fact-property>.
+<urn:test:deletion-fact-property> a sh:PropertyShape;
+    sh:path uoc:refersToDeleted; sh:maxCount 0.
+""",
+        format="turtle",
+    )
+
+
 class CrossModuleDeletionInputSerializationTest(unittest.TestCase):
+    def test_deletion_probe_retains_requirement_identity_after_native_report_round_trip(
+        self,
+    ):
+        from tests.test_ontology_cross_module_deletions import (
+            SURVIVORS,
+            corpus,
+            result_pairs,
+        )
+
+        sources, comparisons = corpus()
+        data, _ = build_validation_graph(sources, RunPurpose.CRITICAL_FIX, comparisons)
+        probe = deletion_fact_probe()
+        policy = replace(load_policy(), rules=probe)
+        conforms, report, _ = pyshacl.validate(
+            data, shacl_graph=probe, advanced=True, inference="none"
+        )
+        self.assertFalse(conforms)
+        expected = {("TEST-DELETION-FACT", focus) for focus in SURVIVORS}
+        self.assertEqual(result_pairs(extract_results(report, policy)), expected)
+        native_report = Graph().parse(
+            data=report.serialize(format="turtle"), format="turtle"
+        )
+        self.assertEqual(result_pairs(extract_results(native_report, policy)), expected)
+
     def test_jena_receives_exact_independently_expected_referrer_pairs(self):
         from tests.test_ontology_cross_module_deletions import (
             DELETED,
@@ -198,17 +239,7 @@ class CreatedTimestampCrossEngineTest(unittest.TestCase):
         sources, comparisons = corpus()
         # A test-only obligation makes deletion facts visible to both engines;
         # production rules need not acquire an artificial assertion obligation.
-        probe = Graph().parse(
-            data="""
-@prefix sh: <http://www.w3.org/ns/shacl#>.
-@prefix uoc: <https://haddenindustries.com/ontology/policy/context#>.
-@prefix uop: <https://haddenindustries.com/ontology/policy#>.
-<urn:test:deletion-fact> a sh:NodeShape; sh:targetSubjectsOf uoc:refersToDeleted;
-    uop:requirementId "TEST-DELETION-FACT";
-    sh:property [sh:path uoc:refersToDeleted; sh:maxCount 0].
-""",
-            format="turtle",
-        )
+        probe = deletion_fact_probe()
         policy = replace(self.policy, rules=self.policy.rules + probe)
         native = validate_sources(
             sources,

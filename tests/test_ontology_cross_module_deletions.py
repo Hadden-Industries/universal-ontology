@@ -183,6 +183,51 @@ class CrossModuleDeletionTests(unittest.TestCase):
             | {(rule, str(retained)) for rule in MISSING_CLASS_METADATA},
         )
 
+    def test_named_axiom_reference_in_another_document_reaches_its_attached_owner(self):
+        owner = URIRef(EXTENDED + "Unrelated")
+        raw = (
+            self.sources[1].raw
+            + b"""
+ext:FirstAxiom a owl:Axiom ; owl:annotatedSource ext:Unrelated ;
+    owl:annotatedProperty rdfs:label ; owl:annotatedTarget "first" .
+"""
+        )
+        self.sources[1] = parse_module_bytes(
+            EXTENDED_MODULE, "named-axiom.ttl", raw, "turtle"
+        )
+        self.comparisons[EXTENDED_MODULE.iri] = self.sources[1]
+
+        def add_reference(item):
+            return parse_module_bytes(
+                CORE_MODULE,
+                item.locator,
+                item.raw + b"ext:FirstAxiom rdfs:seeAlso core:Deleted .",
+                "turtle",
+            )
+
+        self.sources[0] = add_reference(self.sources[0])
+        self.comparisons[CORE_MODULE.iri] = add_reference(
+            self.comparisons[CORE_MODULE.iri]
+        )
+        union = Graph()
+        for current in self.sources:
+            union += current.graph
+        self.assertIn(DELETED, set(rooted_closure(union, owner).objects()))
+        _, context = build_validation_graph(
+            self.sources, RunPurpose.CRITICAL_FIX, self.comparisons
+        )
+        self.assertIn((owner, UOC.ownedBy, EXTENDED_MODULE.iri), context)
+        self.assertIn((owner, UOC.refersToDeleted, DELETED), context)
+        outcome = self.validate()
+        self.assertEqual(
+            {
+                rule
+                for rule, focus in result_pairs(outcome.results)
+                if focus == str(owner)
+            },
+            MISSING_CLASS_METADATA,
+        )
+
     def test_annotated_source_step_is_terminal_without_losing_direct_reference(self):
         owner = URIRef(EXTENDED + "Unrelated")
         raw = (
