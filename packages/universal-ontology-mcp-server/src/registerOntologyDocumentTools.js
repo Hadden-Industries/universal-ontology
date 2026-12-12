@@ -57,10 +57,24 @@ export function registerOntologyDocumentTools(server, workspace, lifecycle) {
             ],
             structuredContent: result,
           };
+          const maximumResultBytes = input.maximumResultBytes ?? 32768;
+          let replyByteLength = Buffer.byteLength(JSON.stringify(reply));
           if (
-            Buffer.byteLength(JSON.stringify(reply)) >
-            (input.maximumResultBytes ?? 32768)
-          )
+            name === "list_ontologies" &&
+            replyByteLength > maximumResultBytes
+          ) {
+            // Listing has no pagination or caller-adjustable budget. Retain all
+            // structured identity metadata while shortening duplicated text.
+            reply.content[0].text = `${ONTOLOGY_AUTHORED_CONTENT_WARNING}\n${JSON.stringify(
+              {
+                ontologies: result.ontologies.map(({ ontologyId }) => ({
+                  ontologyId,
+                })),
+              },
+            )}`;
+            replyByteLength = Buffer.byteLength(JSON.stringify(reply));
+          }
+          if (replyByteLength > maximumResultBytes)
             return fail(
               "RESULT_SIZE_EXCEEDED",
               "Use a smaller result count or a shallower depth.",

@@ -77,13 +77,14 @@ The distributable Universal Ontology MCP server exposes the read-only `search_en
 An MCP host launches the process locally, so definition lookup remains available with every website and browser page closed.
 
 Software search and resolution run locally.
-The server can read ontology catalogs and indexes either directly from a generated filesystem tree or from a configured HTTP artifact origin with a verified local cache.
+The server can open a local ontology document or read catalogs and indexes from a generated filesystem tree or a configured HTTP artifact origin with a verified local cache.
 
 The server is currently development-only: no public package, image, Registry record, or GitHub Release is an installation source.
 See the [local MCP installation and operation guide](docs/mcp/local-installation.md) for trusted-checkout, local package/archive/container, and short-lived GitHub Actions-artifact use.
 
 For a repository-local contributor installation, the hardened `scripts/set_up_mcp_servers.py` command builds and verifies the Universal Ontology `stdio` bundle, installs the checksum-verified official GitHub MCP Server beside it, and transactionally updates the supported project-scoped host documents.
-By default it regenerates `query-artifacts/v1`, configures the server to read that filesystem tree, and proves the staged server with a real `Person` query before activation.
+By default setup selects the reviewed active Core document and verifies its identity and a real `Person` lookup in the staged server before activation.
+Explicit `file-system` setup generates `query-artifacts/v1` and configures the server to use it.
 
 HTTP artifacts remain an explicit setup option; their rapidly changing data is not bundled into the installed software.
 The exact commands for switching sources, generated paths, authentication behavior, read-only drift check, and rollback guarantees are documented under [Install both repository-local MCP servers](docs/mcp/local-installation.md#install-both-repository-local-mcp-servers).
