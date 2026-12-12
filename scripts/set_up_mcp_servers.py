@@ -1765,8 +1765,22 @@ def _files_have_identical_execution_permission_bits(
     right: Path,
 ) -> bool:
     """Compare POSIX execution bits; other staged-file metadata is incidental."""
-    return (left.stat().st_mode & POSIX_FILE_EXECUTION_PERMISSION_MASK) == (
-        right.stat().st_mode & POSIX_FILE_EXECUTION_PERMISSION_MASK
+    return (
+        _native_file_permission_bits(left.stat().st_mode)
+        & POSIX_FILE_EXECUTION_PERMISSION_MASK
+    ) == (
+        _native_file_permission_bits(right.stat().st_mode)
+        & POSIX_FILE_EXECUTION_PERMISSION_MASK
+    )
+
+
+def _native_file_permission_bits(mode: int) -> int:
+    """Retain POSIX permissions and Windows readonly state, excluding suffix-derived execute bits."""
+    permissions = stat.S_IMODE(mode)
+    return (
+        permissions & ~POSIX_FILE_EXECUTION_PERMISSION_MASK
+        if platform.system() == "Windows"
+        else permissions
     )
 
 
@@ -1795,7 +1809,7 @@ def _read_optional_regular_file_content_and_permission_state(
     return RegularFileContentAndPermissionState(
         byte_length=path_status.st_size,
         content_sha256=calculate_file_sha256(path),
-        file_permission_bits=stat.S_IMODE(path_status.st_mode),
+        file_permission_bits=_native_file_permission_bits(path_status.st_mode),
     )
 
 
@@ -1839,13 +1853,14 @@ def _activate_staged_file_replacements(
     ] = []
     activated_file_replacements: list[ActivatedFileReplacement] = []
     replacement_destination_paths: list[Path] = []
-    preserved_recovery_backup_paths: set[Path] = set()
+    protected_recovery_backup_paths: set[Path] = set()
     rollback_conflict_destination_paths: list[Path] = []
     normalized_destination_path_keys: set[str] = set()
     pending_activation: tuple[Path, Path | None] | None = None
     pending_original_destination_state: RegularFileContentAndPermissionState | None = (
         None
     )
+    pending_staged_file_identity: tuple[int, int] | None = None
     activation_committed = False
 
     try:
@@ -2014,8 +2029,13 @@ def _activate_staged_file_replacements(
                         destination
                     )
                 )
+                staged_status = temporary_path.stat()
+                pending_staged_file_identity = (
+                    staged_status.st_dev,
+                    staged_status.st_ino,
+                )
                 pending_activation = (destination, backup_path)
-                preserved_recovery_backup_paths.add(backup_path)
+                protected_recovery_backup_paths.add(backup_path)
                 _replace_existing_file_and_retain_displaced_file(
                     destination,
                     temporary_path,
@@ -2051,7 +2071,7 @@ def _activate_staged_file_replacements(
             # replace-over-destination keeps the live path continuously present.
             pending_activation = (destination, backup_path)
             if backup_path is not None:
-                preserved_recovery_backup_paths.add(backup_path)
+                protected_recovery_backup_paths.add(backup_path)
             os.replace(temporary_path, destination)
             activated_file_replacements.append(
                 ActivatedFileReplacement(
@@ -2086,9 +2106,21 @@ def _activate_staged_file_replacements(
                         )
                     )
                     if pending_destination in guarded_destination_bytes_by_path:
+                        unused_staged_identity = False
+                        if backup_state is not None and platform.system() in {
+                            "Linux",
+                            "Darwin",
+                        }:
+                            backup_status = pending_backup.stat()
+                            unused_staged_identity = (
+                                backup_status.st_dev,
+                                backup_status.st_ino,
+                            ) == pending_staged_file_identity
                         backup_is_redundant = (
                             backup_state is not None
-                            and backup_state.byte_length == 0
+                            and (
+                                backup_state.byte_length == 0 or unused_staged_identity
+                            )
                             and pending_original_destination_state is not None
                             and _read_optional_regular_file_content_and_permission_state(
                                 pending_destination
@@ -2105,8 +2137,30 @@ def _activate_staged_file_replacements(
                         )
                 except OSError:
                     backup_is_redundant = False
+                except BaseException as inspection_interruption:
+                    inspection_interruption.add_note(
+                        f"Activation failed: {exc}. Recovery inspection was interrupted. "
+                        "Outstanding destinations: "
+                        + ", ".join(
+                            str(path)
+                            for path in [
+                                *(
+                                    item.destination_path
+                                    for item in activated_file_replacements
+                                ),
+                                pending_destination,
+                            ]
+                        )
+                        + ". Protected recovery paths (availability unconfirmed): "
+                        + ", ".join(
+                            str(path)
+                            for path in sorted(protected_recovery_backup_paths)
+                        )
+                        + ". Inspect these locations before retrying."
+                    )
+                    raise
                 if backup_is_redundant:
-                    preserved_recovery_backup_paths.discard(pending_backup)
+                    protected_recovery_backup_paths.discard(pending_backup)
 
         if (
             (
@@ -2114,7 +2168,7 @@ def _activate_staged_file_replacements(
                 or partial_windows_replacement
                 or (
                     pending_activation is not None
-                    and pending_activation[1] in preserved_recovery_backup_paths
+                    and pending_activation[1] in protected_recovery_backup_paths
                 )
             )
             and pending_activation is not None
@@ -2131,7 +2185,7 @@ def _activate_staged_file_replacements(
             # original to its backup name; never classify that copy as unused.
             # https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew
             if pending_backup is not None:
-                preserved_recovery_backup_paths.add(pending_backup)
+                protected_recovery_backup_paths.add(pending_backup)
             pending_activation_detail = (
                 " Activation did not complete with a confirmed disposition at: "
                 f"{pending_destination}. Inspect the live destination and "
@@ -2159,13 +2213,13 @@ def _activate_staged_file_replacements(
                     rollback_conflict_destination_paths.append(destination)
 
                     if backup_path is not None and backup_path.exists():
-                        preserved_recovery_backup_paths.add(backup_path)
+                        protected_recovery_backup_paths.add(backup_path)
 
                     continue
 
                 if backup_path is not None and backup_path.exists():
                     os.replace(backup_path, destination)
-                    preserved_recovery_backup_paths.discard(backup_path)
+                    protected_recovery_backup_paths.discard(backup_path)
                 else:
                     destination.unlink(missing_ok=True)
             except OSError as rollback_error:
@@ -2178,13 +2232,17 @@ def _activate_staged_file_replacements(
                     rollback_failures.append(f"{destination}: {rollback_error}")
 
                 if backup_path is not None and backup_path.exists():
-                    preserved_recovery_backup_paths.add(backup_path)
+                    protected_recovery_backup_paths.add(backup_path)
+                elif backup_path is not None:
+                    rollback_failures.append(
+                        f"{destination}: restoration is unconfirmed; the rollback backup location was consumed: {backup_path}"
+                    )
             except BaseException as rollback_interruption:
                 rollback_interruption.add_note(
                     f"Activation failed: {exc}. Rollback was interrupted at: "
                     f"{destination}. Protected recovery paths: "
                     + ", ".join(
-                        str(path) for path in sorted(preserved_recovery_backup_paths)
+                        str(path) for path in sorted(protected_recovery_backup_paths)
                     )
                     + ". Inspect the live destinations and these paths before retrying."
                 )
@@ -2195,12 +2253,18 @@ def _activate_staged_file_replacements(
             if rollback_failures
             else ""
         )
+        # Cleanup protection precedes mutation and can outlive a consumed name
+        # when restoration succeeds without an acknowledgement. Promise only
+        # recovery files whose names are still observed to exist.
+        available_recovery_backup_paths = {
+            path for path in protected_recovery_backup_paths if path.exists()
+        }
         recovery_detail = (
             " The preserved recovery backup"
-            + ("s are: " if len(preserved_recovery_backup_paths) != 1 else " is: ")
-            + ", ".join(str(path) for path in sorted(preserved_recovery_backup_paths))
+            + ("s are: " if len(available_recovery_backup_paths) != 1 else " is: ")
+            + ", ".join(str(path) for path in sorted(available_recovery_backup_paths))
             + "."
-            if preserved_recovery_backup_paths
+            if available_recovery_backup_paths
             else ""
         )
         rollback_conflict_detail = (
@@ -2245,7 +2309,7 @@ def _activate_staged_file_replacements(
         ) in prepared_file_replacements:
             if backup_path is not None and (
                 activation_committed
-                or backup_path not in preserved_recovery_backup_paths
+                or backup_path not in protected_recovery_backup_paths
             ):
                 _remove_inactive_transaction_files(
                     [backup_path],

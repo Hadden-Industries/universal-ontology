@@ -846,6 +846,161 @@ class ReadOnlyHostConfigurationCheckTests(unittest.TestCase):
 
 
 class TransactionalHostConfigurationPublicationTests(unittest.TestCase):
+    def test_denied_windows_executable_replacement_does_not_retain_redundant_backup(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            destination, staged = root / "github-mcp-server.exe", root / "program.tmp"
+            destination.write_bytes(b"old program")
+            staged.write_bytes(b"new program")
+            original_lstat = Path.lstat
+            native_error = PermissionError("running executable denies replacement")
+
+            def windows_suffix_permissions(path):
+                result = original_lstat(path)
+                values = list(result)
+                if path.suffix == ".exe":
+                    values[0] |= 0o111
+                return os.stat_result(values)
+
+            with (
+                mock.patch.object(
+                    set_up_mcp_servers.platform, "system", return_value="Windows"
+                ),
+                mock.patch.object(
+                    Path, "lstat", autospec=True, side_effect=windows_suffix_permissions
+                ),
+                mock.patch.object(
+                    set_up_mcp_servers.os, "replace", side_effect=native_error
+                ),
+            ):
+                with self.assertRaises(set_up_mcp_servers.SetupError) as raised:
+                    set_up_mcp_servers._activate_staged_file_replacements(
+                        root, [(destination, staged)]
+                    )
+            self.assertIs(raised.exception.__cause__, native_error)
+            self.assertEqual(list(root.glob("*.activation.backup")), [])
+            self.assertNotIn("preserved recovery", str(raised.exception))
+            self.assertEqual(destination.read_bytes(), b"old program")
+
+    def test_unavailable_posix_exchange_cleans_unused_staged_identity(self):
+        for system in ("Linux", "Darwin"):
+            with self.subTest(system=system), tempfile.TemporaryDirectory() as scratch:
+                root = Path(scratch).resolve()
+                destination, staged = root / "host.json", root / "host.tmp"
+                destination.write_bytes(b"original")
+                staged.write_bytes(b"proposal")
+                with (
+                    mock.patch.object(
+                        set_up_mcp_servers.platform, "system", return_value=system
+                    ),
+                    mock.patch.object(
+                        set_up_mcp_servers,
+                        "_exchange_existing_file_paths",
+                        side_effect=set_up_mcp_servers.SetupError(
+                            "native exchange unavailable"
+                        ),
+                    ),
+                ):
+                    with self.assertRaises(set_up_mcp_servers.SetupError) as raised:
+                        set_up_mcp_servers._activate_staged_file_replacements(
+                            root,
+                            [(destination, staged)],
+                            expected_destination_bytes_by_path={
+                                destination: b"original"
+                            },
+                        )
+                self.assertEqual(destination.read_bytes(), b"original")
+                self.assertEqual(list(root.glob("*.activation.backup")), [])
+                self.assertNotIn("preserved recovery", str(raised.exception))
+
+    def test_pending_backup_inspection_interrupt_identifies_all_outstanding_paths(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            destinations = [root / name for name in ("first", "second", "third")]
+            staged = [root / f"{name}.tmp" for name in ("first", "second", "third")]
+            for destination, replacement in zip(destinations, staged, strict=True):
+                destination.write_bytes(destination.name.encode() + b" original")
+                replacement.write_bytes(destination.name.encode() + b" proposed")
+            original_replace = os.replace
+            original_state = set_up_mcp_servers._read_optional_regular_file_content_and_permission_state
+            failed = False
+            interruption = KeyboardInterrupt()
+            primary = OSError("third activation failed")
+
+            def fail_third(source, destination):
+                nonlocal failed
+                if source == staged[2]:
+                    failed = True
+                    raise primary
+                return original_replace(source, destination)
+
+            def interrupt_pending(path):
+                if (
+                    failed
+                    and path.name.startswith(".third.")
+                    and path.name.endswith(".backup")
+                ):
+                    raise interruption
+                return original_state(path)
+
+            with (
+                mock.patch.object(
+                    set_up_mcp_servers.os, "replace", side_effect=fail_third
+                ),
+                mock.patch.object(
+                    set_up_mcp_servers,
+                    "_read_optional_regular_file_content_and_permission_state",
+                    side_effect=interrupt_pending,
+                ),
+            ):
+                with self.assertRaises(KeyboardInterrupt) as raised:
+                    set_up_mcp_servers._activate_staged_file_replacements(
+                        root, list(zip(destinations, staged, strict=True))
+                    )
+            self.assertIs(raised.exception, interruption)
+            notes = " ".join(getattr(interruption, "__notes__", []))
+            for destination in destinations:
+                self.assertIn(str(destination), notes)
+            backups = list(root.glob("*.activation.backup"))
+            self.assertEqual(len(backups), 3)
+            for backup in backups:
+                self.assertIn(str(backup), notes)
+
+    def test_consumed_rollback_backup_reports_unconfirmed_restoration_not_preserved_file(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            first, second = root / "first", root / "second"
+            first_stage, second_stage = root / "first.tmp", root / "second.tmp"
+            first.write_bytes(b"first original")
+            second.write_bytes(b"second original")
+            first_stage.write_bytes(b"first proposed")
+            second_stage.write_bytes(b"second proposed")
+            original_replace = os.replace
+
+            def fail_after_restore(source, destination):
+                if source == second_stage:
+                    raise OSError("second activation failed")
+                original_replace(source, destination)
+                if source.name.endswith(".backup"):
+                    raise OSError("restore acknowledgement unavailable")
+
+            with mock.patch.object(
+                set_up_mcp_servers.os, "replace", side_effect=fail_after_restore
+            ):
+                with self.assertRaises(set_up_mcp_servers.SetupError) as raised:
+                    set_up_mcp_servers._activate_staged_file_replacements(
+                        root, [(first, first_stage), (second, second_stage)]
+                    )
+            self.assertEqual(first.read_bytes(), b"first original")
+            self.assertEqual(list(root.glob("*.activation.backup")), [])
+            self.assertNotIn("preserved recovery backup", str(raised.exception))
+            self.assertIn("restoration", str(raised.exception).lower())
+            self.assertIn("unconfirmed", str(raised.exception).lower())
+
     def test_edit_after_rendering_aborts_without_overwriting_user_content(self):
         render_documents = require_setup_callable(
             self,
@@ -1684,7 +1839,7 @@ class TransactionalHostConfigurationPublicationTests(unittest.TestCase):
         import ctypes
 
         with tempfile.TemporaryDirectory() as scratch:
-            root = Path(scratch)
+            root = Path(scratch).resolve()
             destination = root / "host.json"
             staged = root / "staged.tmp"
             destination.write_bytes(b"original user document")
