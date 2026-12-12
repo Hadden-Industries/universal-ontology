@@ -1,6 +1,6 @@
 # Ontology consistency and recovery implementation plan
 
-**Draft for Max's review · 12 December 2026 · HISEW R2 proposed**
+**Product decisions settled · 12 December 2026 · HISEW R2 proposed**
 
 A person should be able to select an ontology, find an entity and follow its evidence without changing the meaning of the answer.
 A maintainer should be able to tell which bytes passed policy, which requests survived cancellation and which files became live.
@@ -22,17 +22,19 @@ The website and MCP maintainers own their final consumers and observations.
 One person may perform several maintenance roles.
 Independent verification still needs a separate judgment from the implementation.
 
-### Decision tree
+### Decisions after review
 
-The first review round concerns D1 and D3.
-Their proposed defaults are conditional.
+On 12 December 2026 Max accepted both recommendations in the first review round of draft `fd596d4`.
+Question 1 settled D1 and question 2 settled D3.
 D2 follows the current-document contract in both MCP guides.
+No further product choices are open.
+Carry these decisions into the implementation baseline.
 
-| Decision                                                                  | Recommended direction                                                                                                                                                                                                   | Consequence of the other choice                                                                                                                                                                                                            | Dependent delivery                                |
-| ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------- |
-| D1. Should the website and local MCP publish separate catalogs?           | Keep the website's browser-oriented catalog at `dist/query/v1` and give the richer local filesystem catalog a separate default outside the public tree.                                                                 | One shared catalog preserves the existing filesystem location but requires ownership and local import inputs in every site build, including CI and the signed recipe. It also requires a public-data review of additional dataset members. | SLICE-009 and the filesystem portion of SLICE-010 |
-| D2. What does the repository's default Core mean?                         | Follow the reviewed active Core record at setup and repository development startup. Materialize the dated path in host documents.                                                                                       | An independently pinned example could lag the documented current Core. Require a separate change of intent for that behavior.                                                                                                              | Direct-document portion of SLICE-010              |
-| D3. What happens after cancelling already executing direct-document work? | Cancel the caller immediately, isolate queued requests, retain the accepted view during ordinary cancellation and bound discarded work by its original deadline. Hard termination expires the affected view explicitly. | Retaining immediate worker eviction for every active cancellation needs a strategy for accepted siblings and an explicit session-continuity contract.                                                                                      | SLICE-011                                         |
+| Decision                         | Required behavior                                                                                                                                                                                | Trade-off                                                                                                                                                     | Delivery                                          |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| D1. Catalog destinations         | Keep the website at `dist/query/v1`. Give enriched filesystem MCP artifacts a separate local default outside the public tree. Share one v2 format and identical index bytes for common releases. | Filesystem users regenerate and update their selected root. The website keeps its present data scope and build prerequisites.                                 | SLICE-009 and the filesystem portion of SLICE-010 |
+| D2. Repository Core              | Follow the reviewed active Core record at setup and repository development startup. Materialize the dated path in host documents.                                                                | Installed hosts keep that selection until authorized setup and reload.                                                                                        | Direct-document portion of SLICE-010              |
+| D3. Direct-document cancellation | Settle the cancelled caller immediately. Preserve its view and other requests while an executing read finishes under its original 15-second deadline. Discard its result.                        | Siblings may wait for the remaining time. Queued cancellation affects only that request. Hard timeout, crash or shutdown ends the affected worker's lifetime. | SLICE-011                                         |
 
 The design keeps the public site URL, direct-document default mode, artifact v2 format, existing query and MCP tool names, historical source bytes, direct-file authority and qualification purposes.
 Implementation order, private helper names and exact factoring within a seam are engineering decisions.
@@ -55,7 +57,7 @@ It supplies no evidence of an engine execution or an accepted snapshot.
 
 Before the first implementation edit, reconcile the branch, starting diff, active execution ownership and authority.
 Compare affected contracts against the revision below.
-Resolve dependent product decisions, retain the exact approved requirements and plan revision with the owner's decision, and use the applicable HISEW execution path.
+Retain the exact approved requirements and plan revision with the owner's decisions and use the applicable HISEW execution path.
 Record the actual base, literal accepted paths, focused check identities and dependencies at that time.
 A draft commit alone cannot satisfy acceptance.
 If engine-managed, use the installed runtime's current applicability, snapshot, route, implementation-arrangement and verification procedures.
@@ -115,23 +117,24 @@ Review again when a new consumer, publication route or input representation chan
 Finding numbers follow the audit.
 The same numeric suffix connects a requirement, its accepted-result proposal, quality scenario and design decision.
 The slice descriptions define the corresponding QA and DEC entries.
-All remain proposals until accepted.
+The decisions above govern the affected criteria.
+Formal R2 baseline acceptance remains separate.
 
-| Audit | Requirement and acceptance criterion                                                                                                                                                           | Outcome          | Decision and scenario | Delivery  |
-| ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | --------------------- | --------- |
-| F01   | REQ-001. Every producer preserves the intended catalog capabilities. AC-001. Both build orders retain correct active search, ownership, imports and browser resolution.                        | OUT-001          | DEC-001, QA-001       | SLICE-009 |
-| F02   | REQ-002. One session owns current discovery. AC-002. All unpinned calls agree until closure, explicit historical lookups stay pinned and every operation refuses after closure.                | OUT-001          | DEC-002, QA-002       | SLICE-006 |
-| F03   | REQ-003. Validate all requested release references. AC-003. Mixed invalid selections fail before index loading, independently of operation and input order.                                    | OUT-001          | DEC-003, QA-003       | SLICE-007 |
-| F04   | REQ-004. Preserve authoritative historical labels. AC-004. The same assertion and provenance remain available from resolution and context, with intentional display differences preserved.     | OUT-001          | DEC-004, QA-004       | SLICE-008 |
-| F05   | REQ-005. Include surviving cross-module referrers. AC-005. Scoped checks retain applicable findings for affected owners, exclude unrelated historical defects and cannot qualify activation.   | OUT-002          | DEC-005, QA-005       | SLICE-004 |
-| F06   | REQ-006. Validate active identities and owned pins. AC-006. Incomplete, contradictory and unversioned owned references fail before qualification. Distinct foreign namespaces remain distinct. | OUT-002          | DEC-006, QA-006       | SLICE-003 |
-| F07   | REQ-007. Rewrite imports according to RDF meaning. AC-007. All eligible targets change together and all unrelated bytes survive unchanged.                                                     | OUT-002          | DEC-007, QA-007       | SLICE-005 |
-| F08   | REQ-008. Isolate direct queries and settle termination. AC-008. Ordinary cancellation cannot cancel a sibling, and a normal close can finish in an otherwise idle process.                     | OUT-003          | DEC-008, QA-008       | SLICE-011 |
-| F09   | REQ-009. Select cross-language assurance. AC-009. Each changed producer or data contract selects its actual consuming checks and retains gate enforcement.                                     | OUT-004          | DEC-009, QA-009       | SLICE-001 |
-| F10   | REQ-010. Preserve the installation outcome. AC-010. Every safe cleanup is attempted, the original disposition survives cleanup errors and recovery copies are retained.                        | OUT-003          | DEC-010, QA-010       | SLICE-012 |
-| F11   | REQ-011. Classify ownership independently. AC-011. Remove the context and change-classifier cycle while preserving exact change facts.                                                         | OUT-002          | DEC-011, QA-011       | SLICE-002 |
-| F12   | REQ-012. Read ownership without the validation and rendering stack. AC-012. The real Node bridge still returns the exact inventory and detects source drift.                                   | OUT-001, OUT-004 | DEC-012, QA-012       | SLICE-002 |
-| F13   | REQ-013. Use one reviewed repository Core selection. AC-013. Setup, development, host projections and documentation agree, and explicit source choices win.                                    | OUT-001, OUT-003 | DEC-013, QA-013       | SLICE-010 |
+| Audit | Requirement and acceptance criterion                                                                                                                                                                                      | Outcome          | Decision and scenario | Delivery  |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | --------------------- | --------- |
+| F01   | REQ-001. Isolate public and local catalogs. AC-001. Either build order preserves both roots, shared index bytes, local active search, ownership and imports, and browser resolution.                                      | OUT-001          | DEC-001, QA-001       | SLICE-009 |
+| F02   | REQ-002. One session owns current discovery. AC-002. All unpinned calls agree until closure, explicit historical lookups stay pinned and every operation refuses after closure.                                           | OUT-001          | DEC-002, QA-002       | SLICE-006 |
+| F03   | REQ-003. Validate all requested release references. AC-003. Mixed invalid selections fail before index loading, independently of operation and input order.                                                               | OUT-001          | DEC-003, QA-003       | SLICE-007 |
+| F04   | REQ-004. Preserve authoritative historical labels. AC-004. The same assertion and provenance remain available from resolution and context, with intentional display differences preserved.                                | OUT-001          | DEC-004, QA-004       | SLICE-008 |
+| F05   | REQ-005. Include surviving cross-module referrers. AC-005. Scoped checks retain applicable findings for affected owners, exclude unrelated historical defects and cannot qualify activation.                              | OUT-002          | DEC-005, QA-005       | SLICE-004 |
+| F06   | REQ-006. Validate active identities and owned pins. AC-006. Incomplete, contradictory and unversioned owned references fail before qualification. Distinct foreign namespaces remain distinct.                            | OUT-002          | DEC-006, QA-006       | SLICE-003 |
+| F07   | REQ-007. Rewrite imports according to RDF meaning. AC-007. All eligible targets change together and all unrelated bytes survive unchanged.                                                                                | OUT-002          | DEC-007, QA-007       | SLICE-005 |
+| F08   | REQ-008. Isolate direct queries and settle termination. AC-008. Cancellation immediately releases the caller, preserves the view and siblings during bounded draining, and permits normal awaited close after settlement. | OUT-003          | DEC-008, QA-008       | SLICE-011 |
+| F09   | REQ-009. Select cross-language assurance. AC-009. Each changed producer or data contract selects its actual consuming checks and retains gate enforcement.                                                                | OUT-004          | DEC-009, QA-009       | SLICE-001 |
+| F10   | REQ-010. Preserve the installation outcome. AC-010. Every safe cleanup is attempted, the original disposition survives cleanup errors and recovery copies are retained.                                                   | OUT-003          | DEC-010, QA-010       | SLICE-012 |
+| F11   | REQ-011. Classify ownership independently. AC-011. Remove the context and change-classifier cycle while preserving exact change facts.                                                                                    | OUT-002          | DEC-011, QA-011       | SLICE-002 |
+| F12   | REQ-012. Read ownership without the validation and rendering stack. AC-012. The real Node bridge still returns the exact inventory and detects source drift.                                                              | OUT-001, OUT-004 | DEC-012, QA-012       | SLICE-002 |
+| F13   | REQ-013. Use one reviewed repository Core selection. AC-013. Setup, development, host projections and documentation agree, and explicit source choices win.                                                               | OUT-001, OUT-003 | DEC-013, QA-013       | SLICE-010 |
 
 ## Engineering decisions and proof boundaries
 
@@ -196,20 +199,20 @@ Bare query and MCP module names below refer to the respective workspace's `src` 
 The local HTTP launcher belongs to `packages/universal-ontology-mcp-server/scripts`.
 Bare query and transport test names refer to the corresponding workspace's `tests` directory.
 
-| Slice     | Depends on                                           | First observable result                                                                  |
-| --------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| SLICE-001 | None                                                 | A single bridge edit selects the test that runs its Python subprocess.                   |
-| SLICE-002 | None                                                 | A clean interpreter reads ownership without loading validation or rendering.             |
-| SLICE-003 | SLICE-002                                            | Inconsistent module identities are refused at the registry and qualification boundaries. |
-| SLICE-004 | SLICE-002                                            | A cross-module deletion changes the scoped report's actual focus set.                    |
-| SLICE-005 | None                                                 | A mixed-prefix RDF/XML document produces a completely rewritten unstable alias.          |
-| SLICE-006 | None                                                 | A running server remains on one current catalog through regeneration.                    |
-| SLICE-007 | SLICE-006                                            | Search and resolution reject the same invalid references.                                |
-| SLICE-008 | SLICE-006                                            | The historical BeiDou label reaches the context answer.                                  |
-| SLICE-009 | SLICE-003, SLICE-007, D1                             | Both producers run in either order without changing another consumer's capabilities.     |
-| SLICE-010 | SLICE-003, then SLICE-009 for filesystem integration | The documented repository default and installed launch arguments agree.                  |
-| SLICE-011 | D3 for active cancellation                           | A live sibling completes and a minimal Node consumer can await close.                    |
-| SLICE-012 | None                                                 | A cleanup refusal leaves an accurate installation outcome.                               |
+| Slice     | Depends on                                           | First observable result                                                                          |
+| --------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| SLICE-001 | None                                                 | A single bridge edit selects the test that runs its Python subprocess.                           |
+| SLICE-002 | None                                                 | A clean interpreter reads ownership without loading validation or rendering.                     |
+| SLICE-003 | SLICE-002                                            | Inconsistent module identities are refused at the registry and qualification boundaries.         |
+| SLICE-004 | SLICE-002                                            | A cross-module deletion changes the scoped report's actual focus set.                            |
+| SLICE-005 | None                                                 | A mixed-prefix RDF/XML document produces a completely rewritten unstable alias.                  |
+| SLICE-006 | None                                                 | A running server remains on one current catalog through regeneration.                            |
+| SLICE-007 | SLICE-006                                            | Search and resolution reject the same invalid references.                                        |
+| SLICE-008 | SLICE-006                                            | The historical BeiDou label reaches the context answer.                                          |
+| SLICE-009 | SLICE-003, SLICE-007                                 | Each producer leaves the other catalog unchanged in either build order.                          |
+| SLICE-010 | SLICE-003, then SLICE-009 for filesystem integration | The documented repository default and installed launch arguments agree.                          |
+| SLICE-011 | None                                                 | A cancelled read retains its view, a live sibling completes and an idle process can await close. |
+| SLICE-012 | None                                                 | A cleanup refusal leaves an accurate installation outcome.                                       |
 
 Start with SLICE-006 and SLICE-001.
 The policy path, alias work, direct worker and transaction work can progress independently where the owners and inputs are disjoint.
@@ -554,18 +557,19 @@ Derive expected membership and import coverage independently from the approved a
 Only six current Core graphs are expected in the enriched fixture, covering Core, Reference Data, ISO/IEC edition 4, SKOS, Gregorian and OWL-Time.
 Unavailable historical imports remain explicit gaps.
 
-The [October consistency audit](../reviews/2026-10-21-semantic-consistency-audit.md#91-decisions-for-the-owner) left this choice open and preferred identical catalogs.
+Max selected separate destinations under D1, superseding the preference for identical catalogs in the [October consistency audit](../reviews/2026-10-21-semantic-consistency-audit.md#91-decisions-for-the-owner).
 The September context decision requires one current contract and permits physical separation for runtime reasons.
 The [browser contract](../webmcp-ontology-entity-definition-lookup.md) fixes the same-origin query URL.
-Under either design, a shared release with identical source and projection inputs must have identical lexical index and dataset bytes.
+A shared release with identical source and projection inputs must have identical lexical index and dataset bytes.
 Verify this by digest and by following the public browser lookup.
 Different policy or import inputs can legitimately change the snapshot identity and catalog bytes.
 No new document format is implied.
 
-**Recommended branch.**
+**Decision.**
 Preserve `dist/query/v1/catalog.json` for website and WebMCP and its existing generated-JSON requirement.
 Reserve a distinct repository-local root for enriched filesystem artifacts.
-A proposed location is `.agent-tools/ontology-query/v1`.
+Evaluate `.agent-tools/ontology-query/v1` first.
+The exact local path depends on the coverage check below.
 The installer, CLI and HTTP development refresh must agree on it.
 Carry the decision through `scripts/set_up_mcp_servers.py`, `runLocalOntologyMcpServer.js`, `universalOntologyMcpStdioConfiguration.js`, help and user examples.
 Distinguish the repository convention from a separately distributed executable's existing explicit root.
@@ -590,21 +594,21 @@ Keep the separately invoked executable's HTTP default, its documented relative f
 Test both launch paths and the working-directory rules.
 Confirm that shared artifact staging always takes an explicit root and never exports a private working snapshot.
 
-**Shared-catalog alternative.**
-If D1 selects one common artifact set, keep the current path.
-Supply identical verified inputs to both producers, including the signed build's approved Python installation.
-The existing bridge assumes a repository `.venv` and routine website jobs install only Node dependencies.
-Resolve that before making the site depend on the bridge.
-Map dependency-only releases to actual publishable source members.
-Synthetic `external/.../dependency` identifiers are not files in the static tree.
-Check every source, index and dataset binding through `addQueryReferences` and the signed recipe.
-Hold newly exposed source or dataset bytes for rights and publication review.
-Preserve atomic discovery replacement, immutable retention and a complete previous generation through an interrupted ordinary Vite build.
-Serializing two writers without aligning their semantics is insufficient.
+**Publication boundary.**
+Keep local ownership inputs and additional dependency datasets out of the website catalog.
+Routine website jobs retain Node-only generation.
+The signed recipe retains its independent Python qualification step.
+Use `addQueryReferences` to verify every public source, index and dataset against the candidate.
+A synthetic `external/.../dependency` identifier cannot substitute for an actual public file.
+Publish immutable objects before replacing the local discovery file atomically.
+Retain the previous local generation through interrupted website builds and failed local refreshes.
 
-**Common proof.**
+**Proof.**
 Start clean, run real generation and website build in both orders with isolated outputs, restart the filesystem server between steps and use the [active Core example](../mcp/ontology-context.md#select-definitions-for-review).
 Verify active and root-owned searches, import coverage, exact `Person` resolution, browser lookup and immutable replay.
+Hash the other producer's discovery file and reachable members before and after each run.
+Require zero changes, including on an interrupted run.
+Compare shared index bytes directly and reject overlapping output destinations before the first write.
 Repeat with explicit working and reduced latest-only generation in separate roots.
 Mutate an input between capture and final admission.
 Exercise missing bindings, unsupported directives, digest mismatch, an interrupted last write and an attempt to publish local-only data.
@@ -620,6 +624,9 @@ Keep immutable catalog publication last and recheck all material source identiti
 
 **Migration and recovery.**
 Inventory existing roots and host arguments without rewriting user choices.
+For managed filesystem consumers, regenerate into the separate root, verify active search, update the configured path with exact authority and restart the reader.
+Include the previous shared path in migration tests.
+Direct-document and HTTP users require no catalog migration.
 Build a fresh candidate separately, verify its full manifest and open it with the intended server before switching any managed consumer.
 Preserve earlier immutable objects needed by accepted snapshot references.
 Verify retained evidence by digest before carrying it to a new root.
@@ -690,7 +697,8 @@ A request abort currently stops the worker and rejects all pending calls.
 The audit observed a cancelled search also cancel an independent resolution and remove the only view.
 A standalone process awaiting normal close exited with an unsettled top-level await.
 The [existing test](../../packages/universal-ontology-mcp-server/tests/direct-ontology-stdio.integration.test.js) explicitly expects active cancellation to evict a view.
-An intentional change must replace that expectation with the selected contract.
+D3 supersedes that eviction expectation for ordinary request cancellation.
+Keep separate coverage of worker loss.
 
 **Decision.**
 Separate request ownership from worker ownership.
@@ -701,7 +709,9 @@ The existing active-cancellation test aborts immediately after dispatch.
 It does not establish whether the worker began that read.
 For each view, bound the admitted requests including queued work, keep a single executing request where needed, preserve the original deadline from admission, and remove cancelled queued calls without stopping the active worker.
 Preserve independent cancellation of shared opens.
-For the recommended branch, settle ordinary caller cancellation promptly.
+Settle an ordinary cancellation immediately with `QUERY_CANCELLED`.
+Remove a queued request without dispatching it.
+For an executing read, keep its worker and immutable view alive.
 Drain and discard an already executing read's late response under its original hard deadline.
 It must not reach another caller, advance its cursor or release capacity prematurely.
 The current direct limits are eight pending calls per worker and a 15-second deadline.
@@ -713,8 +723,6 @@ Identify requests that cannot continue on the exact view and return the appropri
 Do not substitute another current view or silently reopen mutable files behind an issued handle.
 After unexpected loss of the default, require an explicit choice or reopen before answering an unqualified request.
 Other explicitly selected ready views remain usable.
-If immediate active termination must remain, first demonstrate how accepted siblings retain their selected bytes within the existing aggregate resource limits.
-Stop that branch if it requires unapproved retained copies or different handle semantics.
 
 Await actual worker termination before releasing ownership or reporting normal close.
 The [Node worker lifecycle](https://nodejs.org/api/worker_threads.html#workerunref) allows an unreferenced worker to stop keeping a process alive.
@@ -731,6 +739,10 @@ Start resolution on Core, enqueue search, cancel only search and require resolut
 Reverse the order.
 Include all-waiter cancellation, busy close, late messages, saturation, deadline, crash, lost input file, repeated close, another live view and operator shutdown.
 Require an observed worker-start barrier before cancelling an executing call with a live queued sibling.
+Hold the worker at that barrier until the cancelled caller has settled.
+Verify the same view is still listed and still occupies capacity.
+Release the worker before the original deadline, discard the late answer and require the sibling to succeed on its original handle.
+Repeat with a stalled read and prove the hard deadline was never reset.
 A second barrier must hold one call queued while its own deadline expires.
 Exercise [multi-view search](../../packages/universal-ontology-query/src/createOntologyWorkspaceSearch.js), replay a retained cursor after a cancelled page and verify that neither offsets nor the default view change.
 Remove the backing file after opening to expose any hidden reload.
@@ -842,7 +854,7 @@ An unavailable dependency, incompatible runtime or omitted platform leaves the a
   Prefer existing runtime seams and test owners.
   If implementation requires any configuration edit, stop that affected change and present the exact file, setting, smallest diff, behavioral and pipeline consequences and reversal to Max.
   Examples include a host projection, a generated-output policy, a new workspace export or a workflow dependency.
-  A choice between D1–D3 grants no such approval.
+  The decisions in this plan grant no such approval.
 - Keep scope and Git ownership distinct.
   Apply repository formatting and lint to every authorized commit path.
   Use the installed `committing-to-git` workflow and verify signatures.
