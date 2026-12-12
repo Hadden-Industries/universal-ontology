@@ -298,23 +298,37 @@ class SourceAssemblyTest(unittest.TestCase):
             for module in self.modules
             if str(module.ontology_iri).removesuffix("/").endswith("/universal/core")
         )
-        raw = (
-            b"\xef\xbb\xbf" + (REPOSITORY_ROOT / core.active_artifact_path).read_bytes()
+        bom = b"\xef\xbb\xbf"
+        payload = (
+            (REPOSITORY_ROOT / core.active_artifact_path).read_bytes().removeprefix(bom)
         )
-        with patch("rdflib.NORMALIZE_LITERALS", False):
-            explicit = Graph().parse(data=raw, format="xml")
-        self.assertGreater(len(explicit), 0)
-        digest = "sha256:" + hashlib.sha256(raw).hexdigest()
-        selected = dataclasses.replace(core, active_content_digest=digest)
-        with TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            path = root / core.active_artifact_path
-            path.parent.mkdir(parents=True)
-            path.write_bytes(raw)
-            captured = read_activated_module(selected, root, max_bytes=len(raw))
-        self.assertEqual(captured.raw, raw)
-        self.assertEqual(captured.digest, digest)
-        self.assertTrue(isomorphic(captured.graph, explicit))
+        for existing_bom in (False, True):
+            with self.subTest(existing_bom=existing_bom):
+                original = bom + payload if existing_bom else payload
+                raw = original if original.startswith(bom) else bom + original
+                self.assertTrue(raw.startswith(bom))
+                self.assertFalse(
+                    raw.startswith(bom + bom),
+                    "valid XML has one initial encoding marker",
+                )
+                if existing_bom:
+                    self.assertEqual(
+                        raw, original, "preserve existing reviewed BOM bytes"
+                    )
+                with patch("rdflib.NORMALIZE_LITERALS", False):
+                    explicit = Graph().parse(data=raw, format="xml")
+                self.assertGreater(len(explicit), 0)
+                digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+                selected = dataclasses.replace(core, active_content_digest=digest)
+                with TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    path = root / core.active_artifact_path
+                    path.parent.mkdir(parents=True)
+                    path.write_bytes(raw)
+                    captured = read_activated_module(selected, root, max_bytes=len(raw))
+                self.assertEqual(captured.raw, raw)
+                self.assertEqual(captured.digest, digest)
+                self.assertTrue(isomorphic(captured.graph, explicit))
 
     def test_correct_dated_path_and_digest_do_not_hide_wrong_authored_version(self):
         core = self.modules[0]
