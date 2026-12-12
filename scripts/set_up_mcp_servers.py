@@ -2250,12 +2250,15 @@ def _activate_staged_file_replacements(
                 ):
                     rollback_conflict_destination_paths.append(destination)
 
-                    if backup_path is not None and backup_path.exists():
+                    if backup_path is not None:
                         protected_recovery_backup_paths.add(backup_path)
 
                     continue
 
-                if backup_path is not None and backup_path.exists():
+                if backup_path is not None:
+                    # The native restore owns the disposition. A missing or
+                    # inaccessible backup must never authorize unlinking a
+                    # destination that already existed before this transaction.
                     os.replace(backup_path, destination)
                     protected_recovery_backup_paths.discard(backup_path)
                 else:
@@ -2267,14 +2270,11 @@ def _activate_staged_file_replacements(
                 if current_destination_state is None:
                     rollback_conflict_destination_paths.append(destination)
                 else:
-                    rollback_failures.append(f"{destination}: {rollback_error}")
-
-                if backup_path is not None and backup_path.exists():
-                    protected_recovery_backup_paths.add(backup_path)
-                elif backup_path is not None:
                     rollback_failures.append(
-                        f"{destination}: restoration is unconfirmed; the rollback backup location was consumed: {backup_path}"
+                        f"{destination}: restoration is unconfirmed ({rollback_error})"
                     )
+                if backup_path is not None:
+                    protected_recovery_backup_paths.add(backup_path)
             except BaseException as rollback_interruption:
                 rollback_interruption.add_note(
                     f"Activation failed: {exc}. Rollback was interrupted at: "
@@ -2291,12 +2291,39 @@ def _activate_staged_file_replacements(
             if rollback_failures
             else ""
         )
-        # Cleanup protection precedes mutation and can outlive a consumed name
-        # when restoration succeeds without an acknowledgement. Promise only
-        # recovery files whose names are still observed to exist.
-        available_recovery_backup_paths = {
-            path for path in protected_recovery_backup_paths if path.exists()
-        }
+        # exists() suppresses permission and I/O errors on supported Python.
+        # Distinguish an explicit missing name from unavailable metadata, and
+        # retain cleanup protection in either case until disposition is known.
+        available_recovery_backup_paths: set[Path] = set()
+        absent_recovery_backup_paths: set[Path] = set()
+        unverified_recovery_backup_paths: dict[Path, str] = {}
+        try:
+            for path in protected_recovery_backup_paths:
+                try:
+                    status = path.lstat()
+                except FileNotFoundError:
+                    absent_recovery_backup_paths.add(path)
+                except OSError as inspection_error:
+                    unverified_recovery_backup_paths[path] = str(inspection_error)
+                else:
+                    if stat.S_ISREG(status.st_mode):
+                        available_recovery_backup_paths.add(path)
+                    else:
+                        unverified_recovery_backup_paths[path] = (
+                            "not observed as a regular file"
+                        )
+        except BaseException as availability_interruption:
+            availability_interruption.add_note(
+                f"Activation failed: {exc}. Final recovery availability inspection was interrupted. "
+                "Transaction destinations: "
+                + ", ".join(str(path) for path in replacement_destination_paths)
+                + ". Protected recovery paths (availability unconfirmed): "
+                + ", ".join(
+                    str(path) for path in sorted(protected_recovery_backup_paths)
+                )
+                + ". Inspect these locations before retrying."
+            )
+            raise
         recovery_detail = (
             " The preserved recovery backup"
             + ("s are: " if len(available_recovery_backup_paths) != 1 else " is: ")
@@ -2305,6 +2332,21 @@ def _activate_staged_file_replacements(
             if available_recovery_backup_paths
             else ""
         )
+        if absent_recovery_backup_paths:
+            recovery_detail += (
+                " Recovery backup locations confirmed absent: "
+                + ", ".join(str(path) for path in sorted(absent_recovery_backup_paths))
+                + "."
+            )
+        if unverified_recovery_backup_paths:
+            recovery_detail += (
+                " Recovery backup locations with unverified availability: "
+                + "; ".join(
+                    f"{path}: {detail}"
+                    for path, detail in sorted(unverified_recovery_backup_paths.items())
+                )
+                + ". These paths remain protected from cleanup."
+            )
         rollback_conflict_detail = (
             " Rollback preserved concurrent destination changes at: "
             + ", ".join(str(path) for path in rollback_conflict_destination_paths)

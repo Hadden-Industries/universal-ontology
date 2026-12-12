@@ -1183,6 +1183,193 @@ class ReadOnlyHostConfigurationCheckTests(unittest.TestCase):
 
 
 class TransactionalHostConfigurationPublicationTests(unittest.TestCase):
+    def test_vanished_backup_preserves_previously_existing_windows_executable(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            first, second = root / "server.exe", root / "record"
+            first_stage, second_stage = root / "server.tmp", root / "record.tmp"
+            first.write_bytes(b"old executable")
+            second.write_bytes(b"old record")
+            first_stage.write_bytes(b"new executable")
+            second_stage.write_bytes(b"new record")
+            real_replace = os.replace
+            lost_backup = []
+            attempts = []
+
+            def fail_second(source, destination):
+                if source == second_stage:
+                    backup = next(root.glob(".server.exe.*.activation.backup"))
+                    lost_backup.append(backup)
+                    backup.unlink()
+                    raise OSError("record publication failed")
+                if source.name.endswith(".backup"):
+                    attempts.append(source)
+                return real_replace(source, destination)
+
+            with (
+                mock.patch.object(
+                    set_up_mcp_servers.os, "replace", side_effect=fail_second
+                ),
+                mock.patch.object(
+                    set_up_mcp_servers.platform, "system", return_value="Windows"
+                ),
+            ):
+                with self.assertRaises(set_up_mcp_servers.SetupError) as raised:
+                    set_up_mcp_servers._activate_staged_file_replacements(
+                        root, [(first, first_stage), (second, second_stage)]
+                    )
+            self.assertTrue(
+                first.is_file(),
+                "an existing live executable must survive a missing recovery copy",
+            )
+            self.assertEqual(first.read_bytes(), b"new executable")
+            self.assertEqual(attempts, lost_backup)
+            self.assertIn(str(lost_backup[0]), str(raised.exception))
+            self.assertIn("confirmed absent", str(raised.exception).lower())
+            self.assertIn("restoration", str(raised.exception).lower())
+
+    def test_backup_metadata_denial_does_not_prevent_native_restore_or_claim_absence(
+        self,
+    ):
+        for native_denied in (False, True):
+            with (
+                self.subTest(native_denied=native_denied),
+                tempfile.TemporaryDirectory() as scratch,
+            ):
+                root = Path(scratch).resolve()
+                first, second = root / "server.exe", root / "record"
+                first_stage, second_stage = root / "server.tmp", root / "record.tmp"
+                first.write_bytes(b"old executable")
+                second.write_bytes(b"old record")
+                first_stage.write_bytes(b"new executable")
+                second_stage.write_bytes(b"new record")
+                real_replace = os.replace
+                real_lstat = Path.lstat
+                real_exists = Path.exists
+                unavailable = False
+                attempts = []
+                backup_paths = []
+
+                def replace_or_deny(source, destination):
+                    nonlocal unavailable
+                    if source == second_stage:
+                        unavailable = True
+                        backup_paths.append(
+                            next(root.glob(".server.exe.*.activation.backup"))
+                        )
+                        raise OSError("record publication failed")
+                    if source.name.endswith(".backup"):
+                        attempts.append(source)
+                        if native_denied:
+                            raise PermissionError("restore denied")
+                    return real_replace(source, destination)
+
+                def denied_metadata(path):
+                    if unavailable and path in backup_paths:
+                        raise PermissionError("backup metadata denied")
+                    return real_lstat(path)
+
+                def suppressing_exists(path):
+                    if unavailable and path in backup_paths:
+                        return False
+                    return real_exists(path)
+
+                with (
+                    mock.patch.object(
+                        set_up_mcp_servers.os, "replace", side_effect=replace_or_deny
+                    ),
+                    mock.patch.object(
+                        Path, "lstat", autospec=True, side_effect=denied_metadata
+                    ),
+                    mock.patch.object(
+                        Path, "exists", autospec=True, side_effect=suppressing_exists
+                    ),
+                ):
+                    with self.assertRaises(set_up_mcp_servers.SetupError) as raised:
+                        set_up_mcp_servers._activate_staged_file_replacements(
+                            root, [(first, first_stage), (second, second_stage)]
+                        )
+                self.assertEqual(attempts, backup_paths)
+                self.assertEqual(
+                    first.read_bytes(),
+                    b"new executable" if native_denied else b"old executable",
+                )
+                self.assertNotIn("consumed", str(raised.exception).lower())
+                if native_denied:
+                    self.assertEqual(backup_paths[0].read_bytes(), b"old executable")
+                    self.assertIn(str(backup_paths[0]), str(raised.exception))
+                    self.assertIn("unverified", str(raised.exception).lower())
+                    self.assertNotIn("confirmed absent", str(raised.exception).lower())
+
+    def test_final_recovery_availability_interrupt_preserves_all_diagnostic_paths(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            destination, staged = root / "host.json", root / "host.tmp"
+            destination.write_bytes(b"original")
+            staged.write_bytes(b"proposed")
+            real_native = (
+                set_up_mcp_servers._replace_existing_file_and_retain_displaced_file
+            )
+            real_state = set_up_mcp_servers._read_optional_regular_file_content_and_permission_state
+            real_lstat = Path.lstat
+            real_exists = Path.exists
+            final_inspection = False
+            primary = OSError("publication acknowledgement unavailable")
+            interruption = KeyboardInterrupt()
+            backup_paths = []
+
+            def publish_without_ack(*arguments):
+                real_native(*arguments)
+                backup_paths.append(arguments[2])
+                raise primary
+
+            def inspect_pending(path):
+                nonlocal final_inspection
+                result = real_state(path)
+                if path in backup_paths:
+                    final_inspection = True
+                return result
+
+            def interrupt_lstat(path):
+                if final_inspection and path in backup_paths:
+                    raise interruption
+                return real_lstat(path)
+
+            def interrupt_exists(path):
+                if final_inspection and path in backup_paths:
+                    raise interruption
+                return real_exists(path)
+
+            with (
+                mock.patch.object(
+                    set_up_mcp_servers,
+                    "_replace_existing_file_and_retain_displaced_file",
+                    side_effect=publish_without_ack,
+                ),
+                mock.patch.object(
+                    set_up_mcp_servers,
+                    "_read_optional_regular_file_content_and_permission_state",
+                    side_effect=inspect_pending,
+                ),
+                mock.patch.object(
+                    Path, "lstat", autospec=True, side_effect=interrupt_lstat
+                ),
+                mock.patch.object(
+                    Path, "exists", autospec=True, side_effect=interrupt_exists
+                ),
+            ):
+                with self.assertRaises(KeyboardInterrupt) as raised:
+                    set_up_mcp_servers._activate_staged_file_replacements(
+                        root,
+                        [(destination, staged)],
+                        expected_destination_bytes_by_path={destination: b"original"},
+                    )
+            self.assertIs(raised.exception, interruption)
+            self.assertEqual(backup_paths[0].read_bytes(), b"original")
+            notes = " ".join(getattr(interruption, "__notes__", []))
+            self.assertIn(str(destination), notes)
+            self.assertIn(str(backup_paths[0]), notes)
+
     def test_denied_windows_executable_replacement_does_not_retain_redundant_backup(
         self,
     ):
