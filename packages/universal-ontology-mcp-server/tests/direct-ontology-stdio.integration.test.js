@@ -1,5 +1,6 @@
 import {
   mkdir,
+  copyFile,
   mkdtemp,
   rm,
   symlink,
@@ -8,11 +9,13 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
+import { build } from "esbuild";
 import { createFileOntologyWorkspace } from "universal-ontology-query/node";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 test("the source stdio process opens a supplied file and follows a search hit", async () => {
   const source = fileURLToPath(
@@ -166,7 +169,7 @@ test("RDF/XML can be browsed from an unrelated working directory after rejected 
   }
 }, 30000);
 
-test("cancelling active work evicts its worker and permits reopening", async () => {
+test("cancelling a request preserves its view and independent reads", async () => {
   const file = fileURLToPath(
     new URL(
       "../../universal-ontology-query/tests/fixtures/direct-ontology/definition-occurrences.ttl",
@@ -175,26 +178,20 @@ test("cancelling active work evicts its worker and permits reopening", async () 
   );
   const workspace = await createFileOntologyWorkspace({ file });
   try {
+    const original = workspace.list();
     const controller = new AbortController();
     const read = workspace.request(
       "search",
       { queryText: "record" },
       controller.signal,
     );
+    const sibling = workspace.request("resolve", { name: "record" });
     controller.abort();
     await expect(read).rejects.toMatchObject({ errorCode: "QUERY_CANCELLED" });
-    expect(workspace.list().ontologies).toHaveLength(0);
-    // Cancellation evicts the view immediately. Capacity returns on worker exit.
-    const deadline = AbortSignal.timeout(5000);
-    for (;;) {
-      try {
-        await workspace.openDocument({ path: file });
-        break;
-      } catch (error) {
-        if (error.errorCode !== "QUERY_QUEUE_FULL") throw error;
-        await delay(20, undefined, { signal: deadline });
-      }
-    }
+    expect(workspace.list()).toEqual(original);
+    expect((await sibling).matches[0].entityHandle.ontologyId).toBe(
+      original.ontologies[0].ontologyId,
+    );
     expect(
       (await workspace.request("search", { queryText: "record" })).matches[0]
         .label,
@@ -203,6 +200,152 @@ test("cancelling active work evicts its worker and permits reopening", async () 
     await workspace.close();
   }
 }, 20000);
+
+test.each(["source", "bundled"])(
+  "an otherwise idle %s process awaits direct workspace close before exiting",
+  async (kind) => {
+    let moduleUrl = new URL(
+      "../../universal-ontology-query/src/createFileOntologyWorkspace.js",
+      import.meta.url,
+    ).href;
+    const file = fileURLToPath(
+      new URL(
+        "../../universal-ontology-query/tests/fixtures/direct-ontology/definition-occurrences.ttl",
+        import.meta.url,
+      ),
+    );
+    const directory = await mkdtemp(join(tmpdir(), "ontology-close-"));
+    try {
+      if (kind === "bundled") {
+        await build({
+          entryPoints: [fileURLToPath(moduleUrl)],
+          outfile: join(directory, "workspace.mjs"),
+          bundle: true,
+          platform: "node",
+          format: "esm",
+          logLevel: "silent",
+        });
+        await build({
+          entryPoints: [
+            fileURLToPath(
+              new URL(
+                "../../universal-ontology-query/src/ontologyStoreWorker.cjs",
+                import.meta.url,
+              ),
+            ),
+          ],
+          outfile: join(directory, "ontologyStoreWorker.cjs"),
+          bundle: true,
+          platform: "node",
+          format: "cjs",
+          logLevel: "silent",
+        });
+        await copyFile(
+          fileURLToPath(
+            new URL(
+              "../../../node_modules/oxigraph/node_bg.wasm",
+              import.meta.url,
+            ),
+          ),
+          join(directory, "node_bg.wasm"),
+        );
+        moduleUrl = pathToFileURL(join(directory, "workspace.mjs")).href;
+      }
+      const script = `import {createFileOntologyWorkspace} from ${JSON.stringify(moduleUrl)};
+    const workspace = await createFileOntologyWorkspace({file: ${JSON.stringify(file)}});
+    await workspace.close();
+    await workspace.close();
+    console.log("WORKSPACE_CLOSED");`;
+      const result = await promisify(execFile)(
+        process.execPath,
+        ["--input-type=module", "--eval", script],
+        { timeout: 10000, cwd: directory },
+      );
+      expect(result.stdout.trim()).toBe("WORKSPACE_CLOSED");
+      expect(result.stderr).not.toContain("unsettled");
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
+
+test("stdio EOF awaits direct-view termination and reports graceful shutdown once", async () => {
+  const file = fileURLToPath(
+    new URL(
+      "../../universal-ontology-query/tests/fixtures/direct-ontology/definition-occurrences.ttl",
+      import.meta.url,
+    ),
+  );
+  const entry = fileURLToPath(
+    new URL(
+      "../scripts/runUniversalOntologyMcpStdioServer.js",
+      import.meta.url,
+    ),
+  );
+  const child = spawn(process.execPath, [entry, `--ontology-file=${file}`], {
+    stdio: ["pipe", "pipe", "pipe"],
+    signal: AbortSignal.timeout(10000),
+  });
+  let stderr = "",
+    pending = "",
+    listed = false;
+  child.stderr.setEncoding("utf8").on("data", (chunk) => {
+    stderr += chunk;
+  });
+  child.stdout.setEncoding("utf8").on("data", (chunk) => {
+    pending += chunk;
+    let newline;
+    while ((newline = pending.indexOf("\n")) !== -1) {
+      const message = JSON.parse(pending.slice(0, newline));
+      pending = pending.slice(newline + 1);
+      if (message.id === 1) {
+        child.stdin.write(
+          `${JSON.stringify({
+            jsonrpc: "2.0",
+            method: "notifications/initialized",
+          })}\n`,
+        );
+        child.stdin.write(
+          `${JSON.stringify({
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: { name: "list_ontologies", arguments: {} },
+          })}\n`,
+        );
+      } else if (message.id === 2) {
+        listed = message.result?.structuredContent?.ontologies?.length === 1;
+        child.stdin.end();
+      }
+    }
+  });
+  const closed = new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (code, signal) => resolve({ code, signal }));
+  });
+  child.stdin.write(
+    `${JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: "eof-proof", version: "1" },
+      },
+    })}\n`,
+  );
+  try {
+    expect(await closed).toEqual({ code: 0, signal: null });
+    expect(listed).toBe(true);
+    expect(
+      stderr.match(/universal_ontology_mcp_stdio_shutdown_completed/g),
+    ).toHaveLength(1);
+    expect(stderr).not.toContain("unsettled");
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+  }
+}, 15000);
 
 test("a cancelled first open returns a startup diagnostic", async () => {
   const file = fileURLToPath(

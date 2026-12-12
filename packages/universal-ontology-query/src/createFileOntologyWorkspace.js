@@ -11,6 +11,10 @@ const inside = (base, path) => {
   const rel = relative(base, path);
   return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 };
+/** Retain one immutable document worker behind a bounded, serial FIFO.
+ * Cancellation settles its caller immediately, but an executing read keeps its
+ * admission slot and original deadline until the worker replies or is lost.
+ */
 function startViewWorker(onStop) {
   const worker = new Worker(
     new URL("./ontologyStoreWorker.cjs", import.meta.url),
@@ -20,70 +24,115 @@ function startViewWorker(onStop) {
       resourceLimits: { maxOldGenerationSizeMb: 192 },
     },
   );
-  const pending = new Map();
+  const queue = [];
   let id = 0,
+    active,
     stopped;
-  function stop() {
+  function settleCaller(call, error, value) {
+    if (call.settled) return;
+    call.settled = true;
+    call.signal?.removeEventListener("abort", call.cancel);
+    if (error) call.reject(error);
+    else call.resolve(value);
+  }
+  function release(call) {
+    clearTimeout(call.timer);
+    call.signal?.removeEventListener("abort", call.cancel);
+  }
+  function stop({ urgent = false, errorCode = "QUERY_CANCELLED" } = {}) {
+    if (!urgent) worker.ref();
     if (!stopped) {
       stopped = worker.terminate();
-      worker.unref();
+      // Urgent failure returns a diagnostic without awaiting native disposal.
+      // Normal close must keep its worker referenced through actual termination.
+      if (urgent) worker.unref();
       onStop(stopped);
-      for (const call of pending.values())
-        call.reject(new OntologyQueryError("QUERY_CANCELLED"));
-      pending.clear();
+      for (const call of [active, ...queue]) {
+        if (!call) continue;
+        release(call);
+        settleCaller(call, new OntologyQueryError(errorCode));
+      }
+      active = undefined;
+      queue.length = 0;
     }
     return stopped;
   }
+  function pump() {
+    if (stopped || active || !queue.length) return;
+    active = queue.shift();
+    try {
+      worker.postMessage({
+        id: active.id,
+        method: active.method,
+        input: active.input,
+      });
+    } catch {
+      void stop({ urgent: true, errorCode: "INTERNAL_QUERY_FAILURE" });
+    }
+  }
   worker.on("error", () => {
-    void stop();
+    void stop({ urgent: true, errorCode: "UNKNOWN_ONTOLOGY_RELEASE" });
   });
   worker.on("exit", () => {
-    void stop();
+    void stop({ urgent: true, errorCode: "UNKNOWN_ONTOLOGY_RELEASE" });
   });
   worker.on("message", (msg) => {
-    const call = pending.get(msg.id);
-    if (!call) return;
-    pending.delete(msg.id);
-    if (msg.error)
-      call.reject(
-        new OntologyQueryError(msg.error.code, { message: msg.error.message }),
-      );
-    else call.resolve(msg.value);
+    if (!active || msg.id !== active.id) return;
+    const call = active;
+    active = undefined;
+    release(call);
+    settleCaller(
+      call,
+      msg.error
+        ? new OntologyQueryError(msg.error.code, { message: msg.error.message })
+        : undefined,
+      msg.value,
+    );
+    pump();
   });
   return {
     stop,
     get busy() {
-      return pending.size > 0;
+      return Boolean(active) || queue.length > 0;
     },
     async run(method, input, signal) {
-      if (stopped || signal?.aborted)
-        throw new OntologyQueryError("QUERY_CANCELLED");
-      if (pending.size >= 8) throw new OntologyQueryError("QUERY_QUEUE_FULL");
-      const request = ++id;
-      const deadline = AbortSignal.timeout(15000);
-      const guard = signal ? AbortSignal.any([signal, deadline]) : deadline;
-      let cancel;
-      try {
-        return await new Promise((resolve, reject) => {
-          pending.set(request, { resolve, reject });
-          cancel = () => {
-            pending.delete(request);
-            void stop();
-            reject(
-              new OntologyQueryError(
-                deadline.aborted
-                  ? "QUERY_DEADLINE_EXCEEDED"
-                  : "QUERY_CANCELLED",
-              ),
-            );
-          };
-          guard.addEventListener("abort", cancel, { once: true });
-          worker.postMessage({ id: request, method, input });
-        });
-      } finally {
-        guard.removeEventListener("abort", cancel);
-        pending.delete(request);
-      }
+      if (stopped) throw new OntologyQueryError("UNKNOWN_ONTOLOGY_RELEASE");
+      if (signal?.aborted) throw new OntologyQueryError("QUERY_CANCELLED");
+      if (queue.length + (active ? 1 : 0) >= 8)
+        throw new OntologyQueryError("QUERY_QUEUE_FULL");
+      return new Promise((resolve, reject) => {
+        // Queuing must preserve postMessage's original admission-time snapshot.
+        const call = {
+          id: ++id,
+          method,
+          input: structuredClone(input),
+          signal,
+          resolve,
+          reject,
+          settled: false,
+        };
+        call.cancel = () => {
+          settleCaller(call, new OntologyQueryError("QUERY_CANCELLED"));
+          if (active !== call) {
+            queue.splice(queue.indexOf(call), 1);
+            release(call);
+          }
+        };
+        // Admission owns the deadline. Draining or queued work never resets it.
+        call.timer = setTimeout(() => {
+          settleCaller(call, new OntologyQueryError("QUERY_DEADLINE_EXCEEDED"));
+          if (active === call) {
+            void stop({ urgent: true, errorCode: "UNKNOWN_ONTOLOGY_RELEASE" });
+          } else {
+            const index = queue.indexOf(call);
+            if (index !== -1) queue.splice(index, 1);
+            release(call);
+          }
+        }, 15000);
+        signal?.addEventListener("abort", call.cancel, { once: true });
+        queue.push(call);
+        pump();
+      });
     },
   };
 }
@@ -103,7 +152,7 @@ export async function createFileOntologyWorkspace({
   const selected = file && resolve(file),
     base = root && resolve(root);
   const views = new Map();
-  const terminating = new Set();
+  const terminating = new Map();
   const scheduled = new Map();
   const share = createWaiterAwareSharedOperation({
     createWaiterCancellationError: () =>
@@ -142,14 +191,16 @@ export async function createFileOntologyWorkspace({
           : "DATASET_LIMIT_EXCEEDED",
       );
     loading = true;
+    let openFailure;
     try {
       const started = startViewWorker((termination) => {
-        terminating.add(termination);
+        terminating.set(termination, started);
         void termination.finally(() => terminating.delete(termination));
         for (const [id, v] of views) {
           if (v.worker === started) {
             views.delete(id);
-            if (current === id) current = [...views.keys()].at(-1);
+            // Losing the default never silently selects a different document.
+            if (current === id) current = undefined;
           }
         }
       });
@@ -197,8 +248,24 @@ export async function createFileOntologyWorkspace({
       candidate = undefined;
       current = info.ontologyId;
       return info;
+    } catch (error) {
+      openFailure = error;
+      throw error;
     } finally {
-      if (candidate) void candidate.stop();
+      if (candidate) {
+        const urgent =
+          options.signal?.aborted ||
+          [
+            "QUERY_CANCELLED",
+            "QUERY_DEADLINE_EXCEEDED",
+            "UNKNOWN_ONTOLOGY_RELEASE",
+            "INTERNAL_QUERY_FAILURE",
+          ].includes(openFailure?.errorCode);
+        const termination = candidate.stop({ urgent });
+        // A completed refusal has no stalled read to escape. Release its
+        // candidate before allowing the next ordinary open to consume capacity.
+        if (!urgent) await termination;
+      }
       candidate = undefined;
       loading = false;
     }
@@ -287,7 +354,10 @@ export async function createFileOntologyWorkspace({
       await Promise.all(
         [...views.values()]
           .map((v) => v.worker.stop())
-          .concat(candidate ? [candidate.stop()] : [], [...terminating]),
+          .concat(
+            candidate ? [candidate.stop()] : [],
+            [...terminating.values()].map((worker) => worker.stop()),
+          ),
       );
       views.clear();
     },
