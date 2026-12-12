@@ -9,10 +9,7 @@ import jsonld from "jsonld";
 import rdfCanonize from "rdf-canonize";
 import { SaxesParser } from "@rubensworks/saxes";
 import { RdfXmlParser } from "rdfxml-streaming-parser";
-import {
-  readRdfXmlLocalEntities,
-  registerRdfXmlLocalEntities,
-} from "./ontology/rdfXmlLocalEntities.js";
+import { registerRdfXmlLocalEntities } from "./ontology/rdfXmlLocalEntities.js";
 
 const XML_NAMESPACE = "http://www.w3.org/XML/1998/namespace";
 
@@ -196,15 +193,78 @@ function readDocumentBaseIri(sourceText, sourceName, fallbackBaseIRI) {
   return baseIRI;
 }
 
+function escapeXmlText(value) {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+}
+
 class RdfXmlParserWithLocalEntities extends RdfXmlParser {
-  onDoctype(doctype) {
-    // The native hook installs internal literal entities. Feed it only the
-    // active declarations after removing comments and resolving text values.
-    super.onDoctype(
-      [...readRdfXmlLocalEntities(doctype)]
-        .map(([name, { value }]) => `<!ENTITY ${name} "${value}">`)
-        .join("\n"),
+  #xml = new SaxesParser({ xmlns: true });
+  #literalScopes = [];
+
+  constructor(options) {
+    super(options);
+    // Use the namespace reader's decoded values for the package's RDF mapping
+    // hooks. This avoids passing entity values back through a declaration.
+    registerRdfXmlLocalEntities(this.#xml);
+    this.#xml.on("opentag", this.onTag.bind(this));
+    this.#xml.on("closetag", this.onCloseTag.bind(this));
+    this.#xml.on("text", this.onText.bind(this));
+    this.#xml.on("cdata", this.onText.bind(this));
+  }
+
+  readDocument(text) {
+    this.#xml.write(text).close();
+    this.push(null);
+  }
+
+  newParseError(message) {
+    return new Error(
+      `Line ${this.#xml.line} column ${this.#xml.column + 1}: ${message}`,
     );
+  }
+
+  onTag(tag) {
+    const literal = this.#literalScopes.at(-1) ?? false;
+    this.#literalScopes.push(literal);
+    if (!literal) {
+      super.onTag(tag);
+      return;
+    }
+    // The RDF reader serializes child tag values directly into XMLLiteral.
+    const attributes = Object.fromEntries(
+      Object.entries(tag.attributes).map(([name, attribute]) => [
+        name,
+        {
+          ...attribute,
+          value: escapeXmlText(attribute.value).replaceAll('"', "&quot;"),
+        },
+      ]),
+    );
+    super.onTag({ ...tag, attributes });
+  }
+
+  onTagProperty(tag, activeTag, parentTag) {
+    // The dependency already applies xml:base to node elements. Property
+    // elements scope resource attributes and reification identifiers too.
+    const base = Object.values(tag.attributes).find(
+      ({ uri, local }) => uri === XML_NAMESPACE && local === "base",
+    );
+    if (base) activeTag.baseIRI = this.valueToUri(base.value, activeTag).value;
+    super.onTagProperty(tag, activeTag, parentTag);
+    if (activeTag.childrenTagsToString)
+      this.#literalScopes[this.#literalScopes.length - 1] = true;
+  }
+
+  onText(value) {
+    super.onText(this.#literalScopes.at(-1) ? escapeXmlText(value) : value);
+  }
+
+  onCloseTag() {
+    this.#literalScopes.pop();
+    super.onCloseTag();
   }
 }
 
@@ -219,9 +279,8 @@ async function parseRdfXmlTextToQuads(sourceText, baseIRI) {
   });
   const quads = [];
 
-  // Use this configured transform rather than import(), which creates a
-  // separate base parser without the local entity hook.
-  for await (const quad of Readable.from([sourceText]).pipe(parser)) {
+  parser.readDocument(sourceText);
+  for await (const quad of parser) {
     quads.push(quad);
   }
 

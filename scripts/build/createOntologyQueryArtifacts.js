@@ -15,6 +15,7 @@ import { OntologyQueryCatalogSchema } from "universal-ontology-query/schemas";
 import { renderOntologyAssetsWithWorkers } from "./ontologyAssetWorkerPool.js";
 import {
   ontologyPublicationBaseIri,
+  ontologyPublicationPath,
   publishedOntologyIri,
   DATED_ONTOLOGY_VERSION_PATTERN as STABLE_RELEASE_NAME_PATTERN,
 } from "./ontologyPublication.js";
@@ -250,6 +251,14 @@ export async function createOntologyQueryArtifacts({
     }
   }
   const stableVersionByFamily = new Map();
+  const capturedByRoute = new Map(
+    inputs
+      .filter(
+        ({ outputPath, sourceArtifactUrl }) =>
+          ontologyPublicationPath(sourceArtifactUrl) === outputPath,
+      )
+      .map((input) => [input.outputPath, input]),
+  );
 
   for (const input of inputs) {
     if (!STABLE_RELEASE_NAME_PATTERN.test(input.versionTag)) {
@@ -291,6 +300,33 @@ export async function createOntologyQueryArtifacts({
         `${queryIndexSha256}.json`;
       const datasetSha256 = await calculateSha256(renderedIndex.datasetContent);
       const datasetRelativePath = `datasets/${datasetSha256}.nq`;
+      const resolved = [];
+      const unresolved = [];
+      for (const importIri of renderedIndex.declaredImports) {
+        const path = sourceCatalog?.bindings.get(importIri);
+        const target = path
+          ? capturedByPath.get(resolve(path))
+          : (inputs.find(
+              ({ sourceArtifactUrl }) => sourceArtifactUrl === importIri,
+            ) ??
+            // A filename route can normalize encoding, while a query or
+            // fragment requires an exact catalog or URL binding.
+            capturedByRoute.get(
+              /[?#]/u.test(importIri)
+                ? undefined
+                : ontologyPublicationPath(importIri),
+            ));
+        if (target) {
+          resolved.push({ importIri, snapshotId: target.snapshotId });
+        } else {
+          unresolved.push({
+            importIri,
+            reason: unavailableImports.has(importIri)
+              ? "file_unavailable"
+              : "not_catalogued",
+          });
+        }
+      }
 
       return {
         content: deterministicContent,
@@ -319,33 +355,8 @@ export async function createOntologyQueryArtifacts({
           declaredImports: renderedIndex.declaredImports,
           importCoverage: {
             catalogSha256: sourceCatalog?.sha256 ?? null,
-            resolved: renderedIndex.declaredImports.flatMap((importIri) => {
-              const path = sourceCatalog?.bindings.get(importIri);
-              const target = path
-                ? capturedByPath.get(resolve(path))
-                : inputs.find(
-                    ({ sourceArtifactUrl }) => sourceArtifactUrl === importIri,
-                  );
-              return target
-                ? [{ importIri, snapshotId: target.snapshotId }]
-                : [];
-            }),
-            unresolved: renderedIndex.declaredImports
-              .filter((importIri) => {
-                const path = sourceCatalog?.bindings.get(importIri);
-                return !(path
-                  ? capturedByPath.has(resolve(path))
-                  : inputs.some(
-                      ({ sourceArtifactUrl }) =>
-                        sourceArtifactUrl === importIri,
-                    ));
-              })
-              .map((importIri) => ({
-                importIri,
-                reason: unavailableImports.has(importIri)
-                  ? "file_unavailable"
-                  : "not_catalogued",
-              })),
+            resolved,
+            unresolved,
           },
           ontologyIri: queryIndex.resolvedOntologyRelease.ontologyIri,
           versionIri: queryIndex.resolvedOntologyRelease.versionIri,

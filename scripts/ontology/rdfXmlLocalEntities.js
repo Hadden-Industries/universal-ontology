@@ -1,50 +1,52 @@
 import { SaxesParser } from "@rubensworks/saxes";
 
-/** Active local entities with the native RDF/XML reader's literal value contract. */
-export function readRdfXmlLocalEntities(doctype) {
-  const declarations = new Map();
-  const tokens =
-    /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!ENTITY\s+(%\s+)?([^\s<>"']+)\s+(["'])([\s\S]*?)\3\s*>|"[^"]*"|'[^']*'/gu;
-  for (const [, parameter, name, , literal] of doctype.matchAll(tokens)) {
-    if (!name || parameter || declarations.has(name) || /["']/u.test(literal))
-      continue;
-    const normalized = literal.replaceAll(
-      /&#(?:[0-9]+|x[0-9a-fA-F]+);/gu,
-      (reference) => {
-        const parser = new SaxesParser({ fragment: true });
-        let character = "";
-        parser.on("text", (text) => {
-          character += text;
-        });
-        parser.write(reference).close();
-        return character;
-      },
-    );
-    // Keep general references and markup escapes in the native value. This
-    // preserves RDF XMLLiteral serialization and permits unrelated values
-    // whose decoded spelling cannot be passed to the native DOCTYPE hook.
-    const needsExpansion = /[&<>"']/u.test(normalized);
-    declarations.set(name, {
-      value: needsExpansion ? literal : normalized,
-      needsExpansion,
-    });
-  }
-  return declarations;
+const predefined = new Map([
+  ["&amp;", "&"],
+  ["&lt;", "<"],
+  ["&gt;", ">"],
+  ["&quot;", '"'],
+  ["&apos;", "'"],
+]);
+
+function characterReference(reference) {
+  const parser = new SaxesParser({ fragment: true });
+  let value = "";
+  parser.on("text", (text) => {
+    value += text;
+  });
+  parser.write(reference).close();
+  return value;
 }
 
-/** Give each XML inspection pass the same literal entities as RDF parsing. */
+/** Register scalar local entity values in the namespace-aware XML reader. */
 export function registerRdfXmlLocalEntities(parser) {
-  const declarations = new Map();
+  const tokens =
+    /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!ENTITY\s+(%\s+)?([^\s<>"']+)\s+(["'])([\s\S]*?)\3\s*>|"[^"]*"|'[^']*'/gu;
   parser.on("doctype", (doctype) => {
-    for (const [name, entity] of readRdfXmlLocalEntities(doctype)) {
-      declarations.set(name, entity);
+    for (const [, parameter, name, , literal] of doctype.matchAll(tokens)) {
+      if (!name || parameter || Object.hasOwn(parser.ENTITIES, name)) continue;
+      let requiresExpansion = literal.includes("<");
+      const value = literal.replaceAll(/&(?:[^&;]*;)?/gu, (reference) => {
+        if (predefined.has(reference)) return predefined.get(reference);
+        if (/^&#(?:[0-9]+|x[0-9a-fA-F]+);$/u.test(reference)) {
+          const character = characterReference(reference);
+          // In an entity declaration a numeric ampersand or less-than can
+          // introduce a reference or markup when the replacement is read.
+          if (character === "&" || character === "<") requiresExpansion = true;
+          return character;
+        }
+        requiresExpansion = true;
+        return reference;
+      });
       Object.defineProperty(parser.ENTITIES, name, {
-        value: entity.value,
-        writable: true,
-        configurable: true,
-        enumerable: true,
+        get() {
+          if (requiresExpansion)
+            throw new Error(
+              "RDF/XML uses a local XML entity requiring additional expansion.",
+            );
+          return value;
+        },
       });
     }
   });
-  return declarations;
 }

@@ -27,7 +27,7 @@ function replaceImportAttributes(source, base, replacementFor) {
   const elements = [{ base, literal: false, importProperty: false }];
   const spans = [];
   const reifiedImports = new Map();
-  const localEntities = registerRdfXmlLocalEntities(parser);
+  registerRdfXmlLocalEntities(parser);
   parser.on("opentagstart", () => attributes.clear());
   parser.on("attribute", ({ name }) =>
     attributes.set(name, parser.position - 1),
@@ -39,12 +39,8 @@ function replaceImportAttributes(source, base, replacementFor) {
     if ((quote !== '"' && quote !== "'") || opening < 0)
       throw new Error("Cannot locate the ontology import attribute value.");
     const start = opening + 1;
-    return { start, end, quote, written: source.slice(start, end) };
+    return { start, end, quote };
   };
-  const needsExpansion = ({ written }) =>
-    [...written.matchAll(/&([^#;\s]+);/gu)].some(
-      ([, name]) => localEntities.get(name)?.needsExpansion,
-    );
   parser.on("opentag", ({ uri, local, attributes: resolved }) => {
     const parent = elements.at(-1);
     if (parent.literal) {
@@ -63,9 +59,6 @@ function replaceImportAttributes(source, base, replacementFor) {
     const xmlBase = get(XML_NAMESPACE, "base");
     const frame = {
       base: xmlBase ? resolveIri(xmlBase.value, parent.base) : parent.base,
-      unresolvedBaseEntity:
-        parent.unresolvedBaseEntity ||
-        (xmlBase && needsExpansion(quotedValue(xmlBase))),
       importProperty: uri === OWL_NAMESPACE && local === "imports",
     };
     const statementId = frame.importProperty && get(RDF_NAMESPACE, "ID");
@@ -78,17 +71,10 @@ function replaceImportAttributes(source, base, replacementFor) {
         ? get(RDF_NAMESPACE, "about")
         : undefined;
     if (!attribute) return;
-    // The native XML reader handles literal entity values. Refuse an import
-    // that would require another expansion stage to determine its target.
-    const { start, end, quote, written } = quotedValue(attribute);
-    if (frame.unresolvedBaseEntity || needsExpansion({ written }))
-      throw new Error(
-        "Ontology import uses a local XML entity requiring additional expansion.",
-      );
-
     const iri = resolveIri(attribute.value, frame.base);
     const replacement = replacementFor(iri);
     if (!replacement) return;
+    const { start, end, quote } = quotedValue(attribute);
     const statementIri = frame.importProperty
       ? frame.statementIri
       : parent.statementIri;

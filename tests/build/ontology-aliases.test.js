@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { generateOntologyAliases } from "../../scripts/build/ontologyAliases.js";
 import { addOntologyReferences } from "../../scripts/build/buildWebsiteCandidate.js";
 import { parseRdfXmlToQuads } from "../../scripts/rdfXmlToJsonLd.js";
+import { createOntologyQueryArtifacts } from "../../scripts/build/createOntologyQueryArtifacts.js";
 
 async function ontologySource(root, outputPath, content) {
   const sourcePath = join(root, ...outputPath.split("/"));
@@ -221,13 +222,15 @@ test("resolves active numeric entity declarations and website routes without tou
     <!-- <!ENTITY dep "other"> -->
     <!ENTITY unused "O&#39;Brien">
     <!ENTITY label "Fish &amp; Chips">
+    <!ENTITY quoted "Fish &quot; Chips">
     <!ENTITY published "https://HADDENINDUSTRIES.COM:443/ontology&#47;">
     ]>
     <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:owl="http://www.w3.org/2002/07/owl#" xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#">
     <owl:Ontology rdf:about="">
       <owl:imports rdf:resource="${realTarget}"/>
       <owl:imports rdf:resource="https://vocab.2026/test"/>
-      <rdfs:label rdf:parseType="Literal">${literal}<span>&label;</span></rdfs:label>
+      <rdfs:label>&label;</rdfs:label>
+      <rdfs:label rdf:parseType="Literal">${literal}<span title="&quoted;">&label;</span></rdfs:label>
     </owl:Ontology>
     </rdf:RDF>`;
   try {
@@ -251,10 +254,13 @@ test("resolves active numeric entity declarations and website routes without tou
       fallbackBaseIri:
         "https://haddenindustries.com/ontology/universal/Some%20Family/",
     });
-    expect(
-      graph.find(({ predicate }) => predicate.value.endsWith("#label")).object
-        .value,
-    ).toContain("<span>Fish &amp; Chips</span>");
+    const labels = graph
+      .filter(({ predicate }) => predicate.value.endsWith("#label"))
+      .map(({ object }) => object.value);
+    expect(labels).toContain("Fish & Chips");
+    expect(labels.find((value) => value.includes("<span"))).toContain(
+      '<span title="Fish &quot; Chips">Fish &amp; Chips</span>',
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -276,6 +282,107 @@ test("refuses a generated entity reference when deciding an import target", asyn
     ]);
     await expect(generateOntologyAliases({ ontologySources })).rejects.toThrow(
       /local XML entity requiring additional expansion/u,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  [
+    "markup-producing entity",
+    '<!ENTITY extra "<owl:imports rdf:resource=&#34;https://example.test/20260101&#34;/>">',
+    "&extra;",
+  ],
+  [
+    "namespace entity needing a second expansion",
+    '<!ENTITY hash "#"><!ENTITY owl "http://www.w3.org/2002/07/owl&hash;">',
+    '<o:imports xmlns:o="&owl;" rdf:resource="https://example.test/20260101"/>',
+  ],
+])(
+  "refuses a referenced %s before deciding that a document has no imports",
+  async (_name, declaration, property) => {
+    const root = await mkdtemp(join(tmpdir(), "uo-alias-expansion-"));
+    try {
+      const source = `<!DOCTYPE rdf:RDF [${declaration}]>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:owl="http://www.w3.org/2002/07/owl#">
+  <owl:Ontology rdf:about="">${property}</owl:Ontology>
+</rdf:RDF>`;
+      const ontologySources = [
+        await ontologySource(root, "universal/core/20260101", source),
+      ];
+      await expect(
+        generateOntologyAliases({ ontologySources }),
+      ).rejects.toThrow(/local XML entity requiring additional expansion/u);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
+test("resolves an independent base and preserves absolute foreign imports beside a base entity", async () => {
+  const root = await mkdtemp(join(tmpdir(), "uo-alias-independent-base-"));
+  const published = "https://haddenindustries.com/ontology/universal/dep/";
+  const relative = 'rdf:resource="20260101"';
+  const source = `<!DOCTYPE rdf:RDF [<!ENTITY base "https://example.test/a&amp;b/">]>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:owl="http://www.w3.org/2002/07/owl#">
+  <owl:Ontology rdf:about="" xml:base="&base;">
+    <owl:imports rdf:resource="https://example.test/foreign"/>
+    <owl:imports xml:base="${published}" ${relative}/>
+  </owl:Ontology>
+</rdf:RDF>`;
+  try {
+    const ontologySources = await Promise.all([
+      ontologySource(root, "universal/core/20260101", source),
+      ontologySource(root, "universal/dep/20260101", EMPTY_ONTOLOGY),
+    ]);
+    const aliases = await generateOntologyAliases({ ontologySources });
+    expect(aliases.get("universal/core/latest-unstable").toString("utf8")).toBe(
+      source.replace(relative, `rdf:resource="${published}latest-unstable"`),
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("query coverage matches encoded publication routes and retains authored import values", async () => {
+  const root = await mkdtemp(join(tmpdir(), "uo-alias-query-routes-"));
+  const publication = "https://haddenindustries.com/ontology/";
+  const destinations = ["universal/A&B/20260101", "universal/A+B/20260101"];
+  const decoratedImport = `${publication}${destinations[1]}?view=preview`;
+  const dependency = `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:owl="http://www.w3.org/2002/07/owl#">
+    <owl:Ontology rdf:about=""/>
+  </rdf:RDF>`;
+  const source = `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:owl="http://www.w3.org/2002/07/owl#">
+    <owl:Ontology rdf:about="">
+      ${destinations.map((route) => `<owl:imports rdf:resource="${publication}${route.replaceAll("&", "&amp;")}"/>`).join("")}
+      <owl:imports rdf:resource="${decoratedImport}"/>
+    </owl:Ontology>
+  </rdf:RDF>`;
+  try {
+    const ontologySources = await Promise.all([
+      ontologySource(root, "universal/core/20260101", source),
+      ...destinations.map((route) => ontologySource(root, route, dependency)),
+    ]);
+    const { catalog } = await createOntologyQueryArtifacts({
+      ontologySources,
+      workerCount: 1,
+    });
+    const releases = new Map(
+      catalog.releases.map((release) => [
+        release.sourceArtifactRelativePath,
+        release,
+      ]),
+    );
+    const coreRelease = releases.get("universal/core/20260101");
+    expect(coreRelease.importCoverage.unresolved).toEqual([
+      { importIri: decoratedImport, reason: "not_catalogued" },
+    ]);
+    expect(coreRelease.importCoverage.resolved).toEqual(
+      destinations.map((route) => ({
+        importIri: publication + route,
+        snapshotId: releases.get(route).snapshotId,
+      })),
     );
   } finally {
     await rm(root, { recursive: true, force: true });
