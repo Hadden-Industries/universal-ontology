@@ -1913,6 +1913,7 @@ def _activate_staged_file_replacements(
         None
     )
     pending_staged_file_identity: tuple[int, int] | None = None
+    pending_original_file_identity: tuple[int, int] | None = None
     activation_committed = False
 
     try:
@@ -2082,6 +2083,11 @@ def _activate_staged_file_replacements(
                     )
                 )
                 staged_status = temporary_path.stat()
+                original_status = destination.stat()
+                pending_original_file_identity = (
+                    original_status.st_dev,
+                    original_status.st_ino,
+                )
                 pending_staged_file_identity = (
                     staged_status.st_dev,
                     staged_status.st_ino,
@@ -2332,7 +2338,29 @@ def _activate_staged_file_replacements(
                     unverified_recovery_backup_paths[path] = str(inspection_error)
                 else:
                     if stat.S_ISREG(status.st_mode):
-                        available_recovery_backup_paths.add(path)
+                        unacknowledged_guarded_replacement = (
+                            pending_activation is not None
+                            and path == pending_activation[1]
+                            and pending_activation[0]
+                            in guarded_destination_bytes_by_path
+                            and not any(
+                                replacement.destination_path == pending_activation[0]
+                                for replacement in activated_file_replacements
+                            )
+                        )
+                        # Before acknowledgement this regular path may still be
+                        # the empty reserve or proposed payload. The original's
+                        # native file identity establishes a displaced original.
+                        if unacknowledged_guarded_replacement and (
+                            not status.st_ino
+                            or (status.st_dev, status.st_ino)
+                            != pending_original_file_identity
+                        ):
+                            unverified_recovery_backup_paths[path] = (
+                                "pending replacement; displaced-original identity unverified"
+                            )
+                        else:
+                            available_recovery_backup_paths.add(path)
                     else:
                         unverified_recovery_backup_paths[path] = (
                             "not observed as a regular file"

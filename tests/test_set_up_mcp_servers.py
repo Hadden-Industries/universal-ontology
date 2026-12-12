@@ -2546,6 +2546,56 @@ class TransactionalHostConfigurationPublicationTests(unittest.TestCase):
                 )
             self.assertEqual(list(root.iterdir()), [program_source])
 
+    def test_interruption_does_not_report_pending_reserve_or_payload_as_original(self):
+        for original_bytes, pending_bytes in (
+            (b"original user document", b""),
+            (b"original user document", b"proposed document"),
+            (b"", b""),
+        ):
+            with (
+                self.subTest(
+                    original_bytes=original_bytes, pending_bytes=pending_bytes
+                ),
+                tempfile.TemporaryDirectory() as scratch,
+            ):
+                root = Path(scratch).resolve()
+                destination, staged = root / "host.json", root / "staged.tmp"
+                destination.write_bytes(original_bytes)
+                staged.write_bytes(b"proposed document")
+                interrupt = KeyboardInterrupt("native exchange not acknowledged")
+                retained = []
+
+                def interrupt_before_exchange(live, replacement, backup):
+                    if pending_bytes:
+                        # Model the native POSIX prefix: staged bytes have moved
+                        # to the backup name, but the exchange has not happened.
+                        os.replace(replacement, backup)
+                    self.assertTrue(backup.is_file())
+                    self.assertEqual(backup.read_bytes(), pending_bytes)
+                    retained.append(backup)
+                    raise interrupt
+
+                with mock.patch.object(
+                    set_up_mcp_servers,
+                    "_replace_existing_file_and_retain_displaced_file",
+                    side_effect=interrupt_before_exchange,
+                ):
+                    with self.assertRaises(KeyboardInterrupt) as raised:
+                        set_up_mcp_servers._activate_staged_file_replacements(
+                            root,
+                            [(destination, staged)],
+                            expected_destination_bytes_by_path={
+                                destination: original_bytes
+                            },
+                        )
+                self.assertIs(raised.exception, interrupt)
+                self.assertEqual(destination.read_bytes(), original_bytes)
+                self.assertEqual(retained[0].read_bytes(), pending_bytes)
+                notes = " ".join(interrupt.__notes__)
+                self.assertIn(str(retained[0]), notes)
+                self.assertIn("unverified", notes.lower())
+                self.assertNotIn("preserved recovery backup", notes.lower())
+
     def test_interruption_after_native_replacement_preserves_displaced_recovery(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
@@ -2582,6 +2632,7 @@ class TransactionalHostConfigurationPublicationTests(unittest.TestCase):
             self.assertEqual(destination.read_bytes(), b"replacement")
             self.assertIn(str(recovery_paths[0]), " ".join(interrupt.__notes__))
             self.assertIn(str(destination), " ".join(interrupt.__notes__))
+            self.assertIn("preserved recovery backup", " ".join(interrupt.__notes__))
 
     @unittest.skipUnless(
         os.name == "nt", "Windows ReplaceFileW error contract required"
