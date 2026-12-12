@@ -214,52 +214,60 @@ test("an arbitrary document at a historical filename retains standard annotation
   }
 });
 
-test("direct and artifact context retain the same declared ISO/IEC label roles", async () => {
-  const series = "iso-iec/11179/-3/ed-4";
-  const versionTag = "20260610";
-  const source = await readFile(
-    new URL(`../../../src/${series}/${versionTag}`, import.meta.url),
-  );
-  const entityIdentifier = {
-    identifierKind: "entity_iri",
-    identifierValue: `https://haddenindustries.com/ontology/${series}/RegistrationState_previous_state`,
-  };
-  const release = await createInMemoryOntologyReleaseArtifact({
-    ontologyArtifactFamilyId: series,
-    versionTag,
-    transformSource: () => source.toString("utf8"),
-  });
-  const query = createNodeOntologyQueryModule(
-    createInMemoryOntologyQueryArtifactRepositoryFixture([release]),
-  );
-  const direct = await loadOntologyDocument({
-    bytes: source,
-    documentIRI: "file:///arbitrary/location",
-    format: "rdfxml",
-    parsingMode: "compatible",
-  });
-  try {
-    const artifact = await query.getOntologyEntityContext({
-      entityIdentifier,
-      rootSnapshotId: release.catalogRelease.snapshotId,
-      graphSelection: "source_graph",
-      depth: 0,
+test.each(["20260415", "20260610"])(
+  "direct and artifact context retain the same declared ISO/IEC roles for %s",
+  async (versionTag) => {
+    const series = "iso-iec/11179/-3/ed-4";
+    const source = await readFile(
+      new URL(`../../../src/${series}/${versionTag}`, import.meta.url),
+    );
+    const entityIdentifier = {
+      identifierKind: "entity_iri",
+      identifierValue: `${versionTag === "20260415" ? "http://standards.iso.org/" : "https://haddenindustries.com/ontology/"}${series}/RegistrationState_previous_state`,
+    };
+    const release = await createInMemoryOntologyReleaseArtifact({
+      ontologyArtifactFamilyId: series,
+      versionTag,
+      transformSource: () => source.toString("utf8"),
     });
-    const raw = direct.getContext({ entityIdentifier, depth: 0 });
-    const labels = ({ context }) =>
-      context.nodes[0].labels
-        .map(({ predicateIri, object }) => [predicateIri, object.value])
-        .sort();
-    expect(labels(artifact)).toEqual([
-      [title, "Previous State"],
-      ["http://www.w3.org/2000/01/rdf-schema#label", "previous_state"],
-    ]);
-    expect(labels(raw)).toEqual(labels(artifact));
-  } finally {
-    direct.close();
-    await query.close();
-  }
-});
+    const query = createNodeOntologyQueryModule(
+      createInMemoryOntologyQueryArtifactRepositoryFixture([release]),
+    );
+    const direct = await loadOntologyDocument({
+      bytes: source,
+      documentIRI: "file:///arbitrary/location",
+      format: "rdfxml",
+      parsingMode: "compatible",
+    });
+    try {
+      const artifact = await query.getOntologyEntityContext({
+        entityIdentifier,
+        rootSnapshotId: release.catalogRelease.snapshotId,
+        graphSelection: "source_graph",
+        depth: 0,
+      });
+      const raw = direct.getContext({ entityIdentifier, depth: 0 });
+      const labels = ({ context }) =>
+        context.nodes[0].labels
+          .map(({ predicateIri, object }) => [predicateIri, object.value])
+          .sort();
+      expect(labels(artifact)).toEqual([
+        [title, "Previous State"],
+        ["http://www.w3.org/2000/01/rdf-schema#label", "previous_state"],
+      ]);
+      expect(labels(raw)).toEqual(labels(artifact));
+      const definitions = ({ context }) =>
+        context.nodes[0].definitions
+          .map(({ predicateIri, term }) => [predicateIri, term.value])
+          .sort();
+      expect(definitions(artifact)).not.toHaveLength(0);
+      expect(definitions(raw)).toEqual(definitions(artifact));
+    } finally {
+      direct.close();
+      await query.close();
+    }
+  },
+);
 
 test("historical context and lexical queries retain the same original SKOS definition", async () => {
   const versionTag = "20260610";

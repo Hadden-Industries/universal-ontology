@@ -507,11 +507,11 @@ function assertQualifiedWorker(workerText) {
     .filter((line) => /https?:\/\/[A-Za-z0-9._:-]+/u.test(line))
     .map((line) => line.trim())
     .sort();
-  // The shared evidence projection contributes the three SKOS/RDFS
-  // annotation IRIs as literal values used to read authored assertions.
+  // The evidence projection uses three literal SKOS/RDFS annotation IRIs.
+  // The direct reader derives the version prefix from the matched namespace.
   if (
     calculateSha256(expressions.join("\n")) !==
-    "83b5fe6a11f0ef65b29c626798a5a15be4779229726a2cc7161af223f90d6879"
+    "f2005c0a442e8ec5218d5aadb561eb1210ffb4977c551514656e526f05a2e1cb"
   )
     throw new Error(
       "Parser worker URL expressions differ from the qualified inventory.",

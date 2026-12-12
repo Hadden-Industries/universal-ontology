@@ -5,7 +5,9 @@ import {
 } from "universal-ontology-projection-policy";
 
 const uoSeries =
-  /^https:\/\/haddenindustries\.com\/ontology\/([a-z0-9-]+(?:\/[a-z0-9-]+)*)\/?$/u;
+  /^(https:\/\/haddenindustries\.com\/ontology\/)([a-z0-9-]+(?:\/[a-z0-9-]+)*)\/?$/u;
+const historicalIsoSeries =
+  /^(http:\/\/standards\.iso\.org\/)(iso-iec\/11179\/-3\/ed-[34])\/?$/u;
 const skos = "http://www.w3.org/2004/02/skos/core#";
 const rdfs = "http://www.w3.org/2000/01/rdf-schema#";
 
@@ -13,12 +15,14 @@ const rdfs = "http://www.w3.org/2000/01/rdf-schema#";
  * identify the same dated UO series. Physical filenames are never evidence.
  */
 export function documentProjectionPolicy({ ontologyIRI, versionIRI }) {
-  const candidate = uoSeries.exec(ontologyIRI?.value ?? "")?.[1];
+  const ontology = ontologyIRI?.value ?? "";
+  const [, publicationRoot, candidate] =
+    uoSeries.exec(ontology) ?? historicalIsoSeries.exec(ontology) ?? [];
   const series =
     candidate && hasOntologyProjectionHistory(`/${candidate}/`)
       ? candidate
       : undefined;
-  const prefix = `https://haddenindustries.com/ontology/${series}/`;
+  const prefix = `${publicationRoot}${series}/`;
   const version = versionIRI?.value?.startsWith(prefix)
     ? versionIRI.value.slice(prefix.length)
     : "";
