@@ -7,6 +7,227 @@ import { createFileSystemOntologyQueryArtifactRepository } from "../src/fileSyst
 import { createNodeOntologyQueryModule } from "../src/node.js";
 import { generateOntologyQueryIndexes } from "../../../scripts/generateOntologyQueryIndexes.js";
 import { reverseObjectMembers } from "../../../tests/fixtures/json/reverseObjectMembers.js";
+import {
+  calculateOntologyQueryArtifactSha256,
+  createInMemoryOntologyQueryArtifactRepositoryFixture,
+  createInMemoryOntologyReleaseArtifact,
+  serializeOntologyQueryArtifact,
+} from "../../../tests/fixtures/ontology-query/createInMemoryOntologyQueryFixture.js";
+
+const coreSelection = {
+  selectionKind: "latest_stable_releases",
+  ontologyArtifactFamilyIds: ["universal/core"],
+};
+const personContext = {
+  ontologyReleaseSelection: coreSelection,
+  entityIdentifier: {
+    identifierKind: "preferred_label",
+    identifierValue: "Person",
+  },
+  graphSelection: "source_graph",
+  depth: 0,
+};
+const personResolution = {
+  ontologyReleaseSelection: coreSelection,
+  entityIdentifier: personContext.entityIdentifier,
+};
+
+async function createSwitchableCatalogs() {
+  const releases = await Promise.all(
+    ["20260714", "20260912"].map((versionTag) =>
+      createInMemoryOntologyReleaseArtifact({
+        ontologyArtifactFamilyId: "universal/core",
+        versionTag,
+      }),
+    ),
+  );
+  const [july, september] = releases.map(({ catalogRelease }) =>
+    serializeOntologyQueryArtifact({
+      queryArtifactKind: "universal_ontology_query_catalog",
+      queryArtifactFormatVersion: 2,
+      releases: [catalogRelease],
+    }),
+  );
+  const generations = new Map(
+    [july, september].map((bytes) => [
+      calculateOntologyQueryArtifactSha256(bytes),
+      bytes,
+    ]),
+  );
+  const { ontologyQueryArtifactRepository } =
+    createInMemoryOntologyQueryArtifactRepositoryFixture(releases);
+  return { july, september, generations, ontologyQueryArtifactRepository };
+}
+
+test.each(["readiness", "resolution"])(
+  "shares one discovery catalog when %s is called first",
+  async (firstOperation) => {
+    const { july, september, generations, ontologyQueryArtifactRepository } =
+      await createSwitchableCatalogs();
+    let current = july;
+    let discoveryReads = 0;
+    const createQuery = () =>
+      createNodeOntologyQueryModule({
+        ontologyQueryArtifactRepository: {
+          ...ontologyQueryArtifactRepository,
+          async readOntologyQueryCatalog({ catalogSha256 } = {}) {
+            if (catalogSha256) {
+              const found = generations.get(catalogSha256);
+              if (!found) throw new Error("Missing historical catalog");
+              return found;
+            }
+            discoveryReads += 1;
+            return current;
+          },
+        },
+      });
+    const original = createQuery();
+    const restarted = createQuery();
+    const retired = createQuery();
+    try {
+      if (firstOperation === "readiness") await original.checkReadiness();
+      else {
+        expect(
+          (await original.resolveOntologyEntity(personResolution))
+            .resolvedOntologyReleases[0].versionTag,
+        ).toBe("20260714");
+      }
+
+      current = september;
+      const search = await original.searchOntologyEntities({
+        queryText: "Person",
+        ontologyReleaseSelection: coreSelection,
+        graphSelection: "source_graph",
+      });
+      expect(search.resolvedOntologyReleases[0].versionTag).toBe("20260714");
+      expect(
+        (await original.resolveOntologyEntity(personResolution))
+          .resolvedOntologyReleases[0].versionTag,
+      ).toBe("20260714");
+      expect(discoveryReads).toBe(1);
+
+      const pinned = {
+        entityIdentifier: personContext.entityIdentifier,
+        snapshotRef: search.snapshotRef,
+        depth: 0,
+      };
+      expect(
+        (await restarted.getOntologyEntityContext(pinned)).snapshotRef,
+      ).toEqual(search.snapshotRef);
+      expect(discoveryReads).toBe(1);
+      expect(
+        (await restarted.resolveOntologyEntity(personResolution))
+          .resolvedOntologyReleases[0].versionTag,
+      ).toBe("20260912");
+      expect(discoveryReads).toBe(2);
+      generations.delete(search.snapshotRef.catalogSha256);
+      await expect(
+        retired.getOntologyEntityContext(pinned),
+      ).rejects.toMatchObject({
+        errorCode: "QUERY_INDEX_CATALOG_UNAVAILABLE",
+      });
+      expect(discoveryReads).toBe(2);
+
+      await original.close();
+      const requests = [
+        original.checkReadiness(),
+        original.resolveOntologyEntity(personResolution),
+        original.searchOntologyEntities({ queryText: "Person" }),
+        original.getOntologyEntityContext(personContext),
+        original.findOntologyEntityConnections({
+          ...personContext,
+          targetEntityIdentifier: personContext.entityIdentifier,
+        }),
+      ];
+      expect(await Promise.allSettled(requests)).toEqual(
+        requests.map(() => ({
+          status: "rejected",
+          reason: expect.objectContaining({ errorCode: "QUERY_CANCELLED" }),
+        })),
+      );
+    } finally {
+      await Promise.all([original.close(), restarted.close(), retired.close()]);
+    }
+  },
+);
+
+test("coalesces cold operations and cancels pending discovery on close", async () => {
+  const { july, ontologyQueryArtifactRepository } =
+    await createSwitchableCatalogs();
+  const catalogRead = Promise.withResolvers();
+  const firstRead = Promise.withResolvers();
+  const reads = [];
+  const query = createNodeOntologyQueryModule({
+    ontologyQueryArtifactRepository: {
+      ...ontologyQueryArtifactRepository,
+      async readOntologyQueryCatalog({ signal }) {
+        reads.push(signal);
+        firstRead.resolve();
+        return catalogRead.promise;
+      },
+    },
+  });
+  try {
+    const readiness = query.checkReadiness();
+    const resolution = query.resolveOntologyEntity(personResolution);
+    const requests = Promise.allSettled([readiness, resolution]);
+    await firstRead.promise;
+    expect(reads).toHaveLength(1);
+    await query.close();
+    expect(reads[0].aborted).toBe(true);
+    catalogRead.resolve(july);
+    expect(await requests).toEqual([
+      {
+        status: "rejected",
+        reason: expect.objectContaining({ errorCode: "QUERY_CANCELLED" }),
+      },
+      {
+        status: "rejected",
+        reason: expect.objectContaining({ errorCode: "QUERY_CANCELLED" }),
+      },
+    ]);
+  } finally {
+    catalogRead.resolve(july);
+    await query.close();
+  }
+});
+
+test("retries abandoned or invalid discovery without publishing it", async () => {
+  const { july, september, ontologyQueryArtifactRepository } =
+    await createSwitchableCatalogs();
+  const abandoned = Promise.withResolvers();
+  const caller = new AbortController();
+  let reads = 0;
+  const query = createNodeOntologyQueryModule({
+    ontologyQueryArtifactRepository: {
+      ...ontologyQueryArtifactRepository,
+      async readOntologyQueryCatalog() {
+        reads += 1;
+        if (reads === 1) return abandoned.promise;
+        if (reads === 2) return Buffer.from("{}");
+        return september;
+      },
+    },
+  });
+  try {
+    const first = query.resolveOntologyEntity(personResolution, {
+      signal: caller.signal,
+    });
+    caller.abort();
+    await expect(first).rejects.toMatchObject({ errorCode: "QUERY_CANCELLED" });
+    await expect(query.checkReadiness()).rejects.toMatchObject({
+      errorCode: "QUERY_INDEX_SCHEMA_UNSUPPORTED",
+    });
+    abandoned.resolve(july);
+    await query.checkReadiness();
+    const resolution = await query.resolveOntologyEntity(personResolution);
+    expect(resolution.resolvedOntologyReleases[0].versionTag).toBe("20260912");
+    expect(reads).toBe(3);
+  } finally {
+    abandoned.resolve(july);
+    await query.close();
+  }
+});
 
 test("retains a working snapshot across regeneration and a new reader process boundary", async () => {
   const root = await mkdtemp(join(tmpdir(), "uo-working-snapshot-"));

@@ -8,15 +8,13 @@
 import { resolveOntologyProjectionProperties } from "universal-ontology-projection-policy";
 import { freezeJsonValueDeeply } from "./jsonValueImmutability.js";
 import { calculateSha256 } from "./ontologyQueryArtifactCanonicalBytes.js";
-import {
-  parseOntologyQueryCatalogBytes,
-  parseOntologyReleaseQueryIndexBytes,
-} from "./ontologyQueryArtifactParsing.js";
+import { parseOntologyReleaseQueryIndexBytes } from "./ontologyQueryArtifactParsing.js";
 import {
   isOntologyQueryError,
   OntologyQueryError,
 } from "./ontologyQueryErrors.js";
 import { createWaiterAwareSharedOperation } from "./createWaiterAwareSharedOperation.js";
+import { createOntologyQueryCatalogSession } from "./createOntologyQueryCatalogSession.js";
 import {
   DEFAULT_ONTOLOGY_ARTIFACT_FAMILY_IDS,
   OntologyEntityResolutionSuccessSchema,
@@ -466,6 +464,9 @@ export function createOntologyQueryModule({
   ontologyQueryArtifactRepository,
   maximumInMemoryQueryIndexCacheByteSize = DEFAULT_MAXIMUM_IN_MEMORY_QUERY_INDEX_CACHE_BYTE_SIZE,
   searchContext,
+  catalogSession = createOntologyQueryCatalogSession(
+    ontologyQueryArtifactRepository,
+  ),
 }) {
   if (
     !ontologyQueryArtifactRepository ||
@@ -488,20 +489,9 @@ export function createOntologyQueryModule({
     );
   }
 
-  let catalogValue;
-  let catalogSha256;
   let inMemoryQueryIndexCacheByteSize = 0;
   let accessSequence = 0;
   const runtimeIndexCacheEntriesByKey = new Map();
-  const runSharedCatalogLoad = createWaiterAwareSharedOperation({
-    createWaiterCancellationError: createOntologyQueryCancellationError,
-    createAllWaitersCancelledAbortReason() {
-      return new DOMException(
-        "All ontology catalog readers cancelled.",
-        "AbortError",
-      );
-    },
-  });
   const runSharedRuntimeIndexLoad = createWaiterAwareSharedOperation({
     createWaiterCancellationError: createOntologyQueryCancellationError,
     createAllWaitersCancelledAbortReason() {
@@ -511,43 +501,6 @@ export function createOntologyQueryModule({
       );
     },
   });
-
-  function loadCatalog(signal) {
-    throwIfCancelled(signal);
-
-    if (catalogValue) {
-      return Promise.resolve(catalogValue);
-    }
-
-    return runSharedCatalogLoad({
-      operationKey: "ontology-query-catalog",
-      signal,
-      async executeOperation({ signal: internalSignal }) {
-        try {
-          const bytes =
-            await ontologyQueryArtifactRepository.readOntologyQueryCatalog({
-              signal: internalSignal,
-            });
-          throwIfCancelled(internalSignal);
-          catalogSha256 = await calculateSha256(bytes);
-          catalogValue = parseOntologyQueryCatalogBytes(bytes);
-          return catalogValue;
-        } catch (error) {
-          if (isOntologyQueryError(error)) {
-            throw error;
-          }
-
-          if (isCancellation(error, internalSignal)) {
-            throw new OntologyQueryError("QUERY_CANCELLED", { cause: error });
-          }
-
-          throw new OntologyQueryError("QUERY_INDEX_CATALOG_UNAVAILABLE", {
-            cause: error,
-          });
-        }
-      },
-    });
-  }
 
   function evictQueryIndexesToInMemoryCacheBudget(protectedKey) {
     while (
@@ -609,6 +562,7 @@ export function createOntologyQueryModule({
           ) {
             throw new OntologyQueryError("QUERY_INDEX_DIGEST_MISMATCH");
           }
+          throwIfCancelled(internalSignal);
 
           const queryIndex = parseOntologyReleaseQueryIndexBytes(bytes);
           verifyEmbeddedReleaseIdentity(catalogRelease, queryIndex);
@@ -650,17 +604,18 @@ export function createOntologyQueryModule({
     // Once loaded, the immutable catalog can be consumed synchronously. This is
     // important for cancellation isolation: a second caller can register as a
     // waiter on an already-running release read before its invocation returns.
-    const catalog = catalogValue ?? (await loadCatalog(signal));
+    const catalog =
+      catalogSession.current ?? (await catalogSession.load(signal));
     throwIfCancelled(signal);
     const catalogReleases = chooseCatalogReleases(
-      catalog,
+      catalog.document,
       ontologyReleaseSelection,
     );
     const runtimeIndexes = await Promise.all(
       catalogReleases.map((release) => loadRuntimeIndex(release, signal)),
     );
     throwIfCancelled(signal);
-    return { catalogReleases, runtimeIndexes };
+    return { catalogReleases, runtimeIndexes, catalogSha256: catalog.sha256 };
   }
 
   return Object.freeze({
@@ -675,7 +630,7 @@ export function createOntologyQueryModule({
       const selection = searchContext
         ? await searchContext.select(parsedInput, signal)
         : null;
-      const { runtimeIndexes } = selection
+      const { runtimeIndexes, catalogReleases, catalogSha256 } = selection
         ? {
             runtimeIndexes: await Promise.all(
               selection.releases.map((release) =>
@@ -815,11 +770,7 @@ export function createOntologyQueryModule({
             message:
               "Snapshot filters and continuation require local context artifacts and the Node query entry.",
           });
-        const catalog = await loadCatalog(signal);
-        const releases = chooseCatalogReleases(
-          catalog,
-          parsedInput.ontologyReleaseSelection,
-        );
+        const releases = catalogReleases;
         const snapshotIds = releases
           .map((release) => release.snapshotId)
           .sort(compareBinary);
@@ -870,6 +821,7 @@ export function createOntologyQueryModule({
           matches,
         };
       }
+      throwIfCancelled(signal);
       const result = OntologyEntitySearchSuccessSchema.parse(searchResult);
 
       return freezeJsonValueDeeply(result);

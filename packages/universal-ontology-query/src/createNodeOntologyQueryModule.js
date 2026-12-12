@@ -6,8 +6,8 @@ import {
   resolveLegacySourceInterpretations,
 } from "universal-ontology-projection-policy";
 import { createOntologyQueryModule } from "./createOntologyQueryModule.js";
+import { createOntologyQueryCatalogSession } from "./createOntologyQueryCatalogSession.js";
 import { createOntologyStoreExecution } from "./createOntologyStoreExecution.js";
-import { parseOntologyQueryCatalogBytes } from "./ontologyQueryArtifactParsing.js";
 import {
   GetOntologyEntityContextInputSchema,
   OntologyEntityContextSuccessSchema,
@@ -28,8 +28,10 @@ const selectionFields = [
 /** Compose immutable filesystem snapshots with one disposable local RDF worker. */
 export function createNodeOntologyQueryModule(options) {
   const repository = options.ontologyQueryArtifactRepository;
+  const catalogSession = createOntologyQueryCatalogSession(repository);
   const lexicalQuery = createOntologyQueryModule({
     ...options,
+    catalogSession,
     searchContext: {
       normalize: normalizeSearch,
       select: selectSnapshot,
@@ -37,8 +39,6 @@ export function createNodeOntologyQueryModule(options) {
     },
   });
   const execution = createOntologyStoreExecution({ onEvent: options.onEvent });
-  let catalog;
-  let closed = false;
   let reservedDatasetBytes = 0;
   let pendingRequests = 0;
   const shutdown = new AbortController();
@@ -49,42 +49,18 @@ export function createNodeOntologyQueryModule(options) {
       new DOMException("All readers cancelled.", "AbortError"),
   });
 
-  async function loadCatalog(signal, pinnedDigest) {
-    if (catalog && (!pinnedDigest || catalog.sha256 === pinnedDigest))
-      return catalog;
-    return sharedRead({
-      operationKey: pinnedDigest ?? "context-catalog",
-      signal,
-      async executeOperation({ signal: internalSignal }) {
-        let bytes;
-        try {
-          bytes = await repository.readOntologyQueryCatalog({
-            signal: internalSignal,
-            catalogSha256: pinnedDigest,
-          });
-        } catch (error) {
-          if (internalSignal.aborted)
-            throw new OntologyQueryError("QUERY_CANCELLED");
-          throw new OntologyQueryError("QUERY_INDEX_CATALOG_UNAVAILABLE", {
-            cause: error,
-          });
-        }
-        const digest = sha256(bytes);
-        if (pinnedDigest && pinnedDigest !== digest)
-          throw new OntologyQueryError("QUERY_INDEX_DIGEST_MISMATCH");
-        const loaded = {
-          document: parseOntologyQueryCatalogBytes(bytes),
-          sha256: digest,
-        };
-        if (!pinnedDigest) catalog = loaded;
-        return loaded;
-      },
-    });
+  function operationSignal(signal, deadline) {
+    if (shutdown.signal.aborted)
+      throw new OntologyQueryError("QUERY_CANCELLED");
+    const signals = [shutdown.signal];
+    if (signal) signals.push(signal);
+    if (deadline) signals.push(deadline);
+    return AbortSignal.any(signals);
   }
 
   async function selectSnapshot(input, signal) {
     const { document: currentCatalog, sha256: catalogSha256 } =
-      await loadCatalog(signal, input.snapshotRef?.catalogSha256);
+      await catalogSession.load(signal, input.snapshotRef?.catalogSha256);
     const releases = currentCatalog.releases;
     let root;
     const pinned = input.snapshotRef;
@@ -427,18 +403,13 @@ export function createNodeOntologyQueryModule(options) {
     { signal } = {},
     connections = false,
   ) {
+    const deadline = AbortSignal.timeout(10000);
+    const lifecycle = operationSignal(signal, deadline);
     const input = (
       connections
         ? FindOntologyEntityConnectionsInputSchema
         : GetOntologyEntityContextInputSchema
     ).parse(rawInput);
-    if (closed) throw new OntologyQueryError("QUERY_CANCELLED");
-    const deadline = AbortSignal.timeout(10000);
-    const lifecycle = AbortSignal.any([
-      shutdown.signal,
-      deadline,
-      ...(signal ? [signal] : []),
-    ]);
     try {
       const selection = await selectSnapshot(input, lifecycle);
       async function resolve(identifier) {
@@ -520,9 +491,9 @@ export function createNodeOntologyQueryModule(options) {
   }
 
   return Object.freeze({
-    ...lexicalQuery,
     async checkReadiness({ signal } = {}) {
-      const { document } = await loadCatalog(signal);
+      const lifecycle = operationSignal(signal);
+      const { document } = await catalogSession.load(lifecycle);
       const preferred = document.releases.filter(
         (release) =>
           release.activePublication ||
@@ -541,16 +512,17 @@ export function createNodeOntologyQueryModule(options) {
             identifierValue: "urn:uo:readiness-probe",
           },
         },
-        { signal, catalogReleases: releases },
+        { signal: lifecycle, catalogReleases: releases },
       );
+    },
+    async resolveOntologyEntity(input, { signal } = {}) {
+      return lexicalQuery.resolveOntologyEntity(input, {
+        signal: operationSignal(signal),
+      });
     },
     async searchOntologyEntities(input, { signal } = {}) {
       const deadline = AbortSignal.timeout(10000);
-      const lifecycle = AbortSignal.any([
-        shutdown.signal,
-        deadline,
-        ...(signal ? [signal] : []),
-      ]);
+      const lifecycle = operationSignal(signal, deadline);
       try {
         return await lexicalQuery.searchOntologyEntities(input, {
           signal: lifecycle,
@@ -567,7 +539,6 @@ export function createNodeOntologyQueryModule(options) {
     findOntologyEntityConnections: (input, options) =>
       contextOperation(input, options, true),
     async close() {
-      closed = true;
       shutdown.abort();
       await execution.close();
     },
