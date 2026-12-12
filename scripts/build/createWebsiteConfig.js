@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { viteStaticCopy } from "vite-plugin-static-copy";
 
 import { inventorySourceTree } from "./sourceInventory.js";
+import { assertPublicOntologyOutputDestination } from "../ontologyQueryArtifactRoots.js";
 import {
   createContentAwareStaticCopyTargets,
   globalHeadPlugin,
@@ -29,6 +30,10 @@ export async function createWebsiteConfig({
   requireEmptyOutput = false,
   onSourceInventory,
 }) {
+  await assertPublicOntologyOutputDestination({
+    outputDirectory,
+    repositoryRoot: repositoryDirectory,
+  });
   if (
     requireEmptyOutput &&
     ((await realpath(outputDirectory)) !== resolve(outputDirectory) ||

@@ -50,6 +50,11 @@ const ONTOLOGY_QUERY_ERROR_DEFINITIONS = Object.freeze({
     retryable: false,
     defaultMessage: "The requested ontology release is not cataloged.",
   },
+  QUERY_CAPABILITY_UNAVAILABLE: {
+    retryable: false,
+    defaultMessage:
+      "This catalog has no ownership policy evidence for activation queries. Generate enriched local artifacts or select an exact or latest release.",
+  },
   QUERY_INDEX_CATALOG_UNAVAILABLE: {
     retryable: true,
     defaultMessage: "The ontology query-index catalog is unavailable.",

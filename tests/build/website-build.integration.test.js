@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createServer } from "node:http";
 import {
   access,
   mkdtemp,
@@ -17,6 +19,11 @@ import { jest } from "@jest/globals";
 import { FileSystemConfigLoader, HtmlValidate } from "html-validate";
 
 import { addOntologyReferences } from "../../scripts/build/buildWebsiteCandidate.js";
+import { generateOntologyQueryIndexes } from "../../scripts/generateOntologyQueryIndexes.js";
+import { createOntologyQueryModule } from "universal-ontology-query";
+import { createNodeOntologyQueryModule } from "universal-ontology-query/node";
+import { createFileSystemOntologyQueryArtifactRepository } from "universal-ontology-query/repositories/file-system";
+import { createFetchOntologyQueryArtifactRepository } from "universal-ontology-query/repositories/same-origin-fetch";
 import {
   parseNativeQualificationVerdict,
   readNativeQualificationEvidence,
@@ -26,6 +33,24 @@ import {
 jest.setTimeout(30_000);
 
 const execFileAsync = promisify(execFile);
+
+async function reachableQueryBytes(root) {
+  const catalogBytes = await readFile(join(root, "catalog.json"));
+  const catalog = JSON.parse(catalogBytes);
+  const sha256 = createHash("sha256").update(catalogBytes).digest("hex");
+  const paths = new Set(["catalog.json", `catalogs/${sha256}.json`]);
+  for (const release of catalog.releases) {
+    paths.add(release.queryIndexRelativePath);
+    paths.add(release.dataset.relativePath);
+  }
+  return new Map(
+    await Promise.all(
+      [...paths]
+        .sort()
+        .map(async (path) => [path, await readFile(join(root, path))]),
+    ),
+  );
+}
 
 function ontologyDocument(moduleName, imports = "") {
   return `<?xml version="1.0" encoding="utf-8"?>
@@ -162,6 +187,154 @@ async function runViteBuild(fixture, failure, reportDirectory) {
     { cwd: process.cwd() },
   );
 }
+
+test.each(["local-first", "website-first"])(
+  "isolates real website and enriched local catalogs in %s order",
+  async (order) => {
+    const fixture = await createWebsiteFixture();
+    const localRoot = join(fixture.root, "query-artifacts/v1");
+    const publicRoot = join(fixture.outputDirectory, "query/v1");
+    const sourceBytes = await readFile(
+      new URL(
+        "../fixtures/ontology-query/minimal-ontology-release",
+        import.meta.url,
+      ),
+    );
+    await put(fixture.sourceDirectory, "universal/core/20260101", sourceBytes);
+    const ownershipInventory = {
+      sha256: "b".repeat(64),
+      modules: [
+        {
+          ontologyIri: "https://example.com/ontology/test",
+          ownedNamespaces: ["https://example.com/ontology/test/"],
+          activeArtifactPath: "src/universal/core/20260101",
+          activeContentDigest: `sha256:${createHash("sha256").update(sourceBytes).digest("hex")}`,
+        },
+      ],
+    };
+    const generateLocal = () =>
+      generateOntologyQueryIndexes({
+        repositoryRoot: fixture.root,
+        sourceDirectory: fixture.sourceDirectory,
+        outputDirectory: localRoot,
+        workerCount: 1,
+        ownershipInventory,
+        sourceCatalog: { sha256: "a".repeat(64), bindings: new Map() },
+      });
+    let server;
+    try {
+      const localFirst = order === "local-first";
+      await (localFirst ? generateLocal() : runViteBuild(fixture));
+      const firstRoot = localFirst ? localRoot : publicRoot;
+      const preserved = await reachableQueryBytes(firstRoot);
+      await (localFirst ? runViteBuild(fixture) : generateLocal());
+      expect(await reachableQueryBytes(firstRoot)).toEqual(preserved);
+      const localBytes = await reachableQueryBytes(localRoot);
+      await expect(runViteBuild(fixture, "fail-write")).rejects.toThrow();
+      expect(await reachableQueryBytes(localRoot)).toEqual(localBytes);
+
+      const localCatalog = JSON.parse(
+        (await reachableQueryBytes(localRoot)).get("catalog.json"),
+      );
+      const publicCatalog = JSON.parse(
+        (await reachableQueryBytes(publicRoot)).get("catalog.json"),
+      );
+      expect(
+        localCatalog.releases.some((release) => release.activePublication),
+      ).toBe(true);
+      expect(
+        publicCatalog.releases.every(
+          (release) => release.ownershipPolicySha256 === null,
+        ),
+      ).toBe(true);
+      for (const local of localCatalog.releases) {
+        const shared = publicCatalog.releases.find(
+          (release) =>
+            release.ontologyArtifactFamilyId ===
+              local.ontologyArtifactFamilyId &&
+            release.versionTag === local.versionTag,
+        );
+        expect(shared).toBeDefined();
+        expect(
+          await readFile(join(publicRoot, shared.queryIndexRelativePath)),
+        ).toEqual(
+          await readFile(join(localRoot, local.queryIndexRelativePath)),
+        );
+        expect(
+          await readFile(join(publicRoot, shared.dataset.relativePath)),
+        ).toEqual(await readFile(join(localRoot, local.dataset.relativePath)));
+      }
+      // Reopen the real filesystem query runtime after each independent
+      // producer; active, root-owned Person lookup must keep working.
+      for (let restart = 0; restart < 2; restart += 1) {
+        const local = createNodeOntologyQueryModule({
+          ontologyQueryArtifactRepository:
+            createFileSystemOntologyQueryArtifactRepository({
+              queryRoot: localRoot,
+            }),
+        });
+        try {
+          const result = await local.searchOntologyEntities({
+            queryText: "Person",
+            ontologyReleaseSelection: {
+              selectionKind: "active_publications",
+              ontologyArtifactFamilyIds: ["universal/core"],
+            },
+            ownership: "root_module",
+            graphSelection: "source_graph",
+          });
+          expect(
+            result.matches.map((match) => match.ontologyEntity.entityIri),
+          ).toContain("https://example.com/ontology/test/Person");
+        } finally {
+          await local.close();
+        }
+      }
+      // Use the browser's same-origin adapter against actual built public
+      // files over HTTP, preserving the public /query/v1 URL convention.
+      server = createServer(async (request, response) => {
+        try {
+          const path = new URL(request.url, "http://fixture.test").pathname;
+          const bytes = await readFile(join(fixture.outputDirectory, path));
+          response.writeHead(200, { "Content-Type": "application/json" });
+          response.end(bytes);
+        } catch {
+          response.writeHead(404);
+          response.end();
+        }
+      });
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const origin = `http://127.0.0.1:${server.address().port}`;
+      const browser = createOntologyQueryModule({
+        ontologyQueryArtifactRepository:
+          createFetchOntologyQueryArtifactRepository({
+            expectedOrigin: origin,
+            ontologyQueryRootIri: `${origin}/query/v1/`,
+          }),
+      });
+      const resolved = await browser.resolveOntologyEntity({
+        entityIdentifier: {
+          identifierKind: "entity_iri",
+          identifierValue: "https://example.com/ontology/test/Person",
+        },
+        ontologyReleaseSelection: {
+          selectionKind: "specified_releases",
+          ontologyReleases: [
+            {
+              ontologyArtifactFamilyId: "universal/core",
+              versionTag: "20260101",
+            },
+          ],
+        },
+      });
+      expect(resolved.outcome).toBe("success");
+    } finally {
+      if (server) await new Promise((resolve) => server.close(resolve));
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  },
+  60000,
+);
 
 async function addFullOntologyFixture(sourceDirectory) {
   const document = (date, imports = "") =>

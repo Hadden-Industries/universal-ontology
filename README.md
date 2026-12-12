@@ -83,7 +83,7 @@ The server is currently development-only: no public package, image, Registry rec
 See the [local MCP installation and operation guide](docs/mcp/local-installation.md) for trusted-checkout, local package/archive/container, and short-lived GitHub Actions-artifact use.
 
 For a repository-local contributor installation, the hardened `scripts/set_up_mcp_servers.py` command builds and verifies the Universal Ontology `stdio` bundle, installs the checksum-verified official GitHub MCP Server beside it, and transactionally updates the supported project-scoped host documents.
-By default it regenerates `dist/query/v1`, configures the server to read that filesystem tree, and proves the staged server with a real `Person` query before activation.
+By default it regenerates `query-artifacts/v1`, configures the server to read that filesystem tree, and proves the staged server with a real `Person` query before activation.
 
 HTTP artifacts remain an explicit setup option; their rapidly changing data is not bundled into the installed software.
 The exact commands for switching sources, generated paths, authentication behavior, read-only drift check, and rollback guarantees are documented under [Install both repository-local MCP servers](docs/mcp/local-installation.md#install-both-repository-local-mcp-servers).

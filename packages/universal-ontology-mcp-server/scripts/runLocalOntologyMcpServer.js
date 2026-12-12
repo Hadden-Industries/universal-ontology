@@ -796,7 +796,7 @@ export function readLocalOntologyMcpServerConfiguration({
       : DEFAULT_QUERY_CACHE_MAXIMUM_BYTES;
   const queryRoot = environment.UNIVERSAL_ONTOLOGY_QUERY_ROOT
     ? resolve(environment.UNIVERSAL_ONTOLOGY_QUERY_ROOT)
-    : resolve(projectRoot, "dist", "query", "v1");
+    : resolve(projectRoot, "query-artifacts", "v1");
 
   return Object.freeze({
     port,

@@ -71,6 +71,7 @@ function createNoopRunnerResult(operationMode) {
 export async function runUniversalOntologyMcpStdioServer({
   commandLineArguments = process.argv.slice(2),
   environment = process.env,
+  fileSystemArtifactRootDirectoryPathDefault,
   platform = process.platform,
   readHomeDirectory = homedir,
   standardInput = process.stdin,
@@ -106,6 +107,7 @@ export async function runUniversalOntologyMcpStdioServer({
     configuration = parseUniversalOntologyMcpStdioConfiguration({
       commandLineArguments,
       environment,
+      fileSystemArtifactRootDirectoryPathDefault,
       platform,
       readHomeDirectory,
     });

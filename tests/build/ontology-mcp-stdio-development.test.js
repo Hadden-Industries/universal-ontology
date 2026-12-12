@@ -64,7 +64,10 @@ beforeAll(async () => {
     versionTag: "20260830",
   });
   expect(release.catalogRelease.sourceArtifactSha256).toBe(SOURCE_SHA256);
-  for (const relativeRoot of ["dist/query/v1", "selected-query-artifacts"]) {
+  for (const relativeRoot of [
+    "query-artifacts/v1",
+    "selected-query-artifacts",
+  ]) {
     const queryRoot = join(repositoryPath, relativeRoot);
     const indexPath = join(
       queryRoot,

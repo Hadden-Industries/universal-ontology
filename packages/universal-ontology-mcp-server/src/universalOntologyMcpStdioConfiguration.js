@@ -73,6 +73,7 @@ Options:
   --query-artifact-root-directory <path>
       Environment: UNIVERSAL_ONTOLOGY_MCP_QUERY_ARTIFACT_ROOT_DIRECTORY
       Filesystem-source default: dist/query/v1
+      Repository npm launcher default: <repository>/query-artifacts/v1
       Relative paths resolve from the working directory.
   --artifact-channel <stable|development>
       Environment: UNIVERSAL_ONTOLOGY_MCP_ARTIFACT_CHANNEL
@@ -415,6 +416,7 @@ export function parseUniversalOntologyMcpStdioConfiguration({
   environment = process.env,
   platform = process.platform,
   workingDirectoryPath = process.cwd(),
+  fileSystemArtifactRootDirectoryPathDefault = "dist/query/v1",
   readHomeDirectory = homedir,
 } = {}) {
   if (typeof readHomeDirectory !== "function") {
@@ -552,7 +554,7 @@ export function parseUniversalOntologyMcpStdioConfiguration({
             optionName: "--query-artifact-root-directory",
             valuesByOptionName: effectiveValuesByOptionName,
             environment: effectiveEnvironment,
-            defaultValue: "dist/query/v1",
+            defaultValue: fileSystemArtifactRootDirectoryPathDefault,
           }),
           platform,
           workingDirectoryPath,

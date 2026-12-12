@@ -1,5 +1,6 @@
 # Universal Ontology Exclusions
 dist/
+query-artifacts/
 
 # Environment Exclusions
 .env

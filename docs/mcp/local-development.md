@@ -86,7 +86,8 @@ The MCP workspace manifest declares direct build, test, and query workspace tool
 Distribution qualification validates this dependency boundary (verifying that no runtime dependencies are shipped and only approved development tools exist) rather than asserting exact development-only patch versions.
 
 For an SDK update, first verify the current supported release and its complete terms, including the existing embedded `fast-uri` restriction in the [adoption record](../sdlc/adoption.md#mcp-sdk-embedded-fast-uri).
-Propose exact manifest/lock changes under repository configuration approval. Trace a tool from registration through the query package, then run workspace protocol/socket and semantic tests, bundle/pack/fresh-install tests, and root regressions.
+Propose exact manifest/lock changes under repository configuration approval.
+Trace a tool from registration through the query package, then run workspace protocol/socket and semantic tests, bundle/pack/fresh-install tests, and root regressions.
 
 The builder attributes inputs to their actual package installation, checks embedded component identities, and requires full published direct-component license text in notices.
 The release verifier consumes npm's development-dependency relationships separately from the application's embedded-component SBOM.
@@ -104,7 +105,8 @@ The Node listener bounds original POST bytes before passing its parsed value to 
 Unsupported methods are rejected with connection closure before body conversion.
 `createUniversalOntologyMcpFetchHandler` owns the separate standalone Fetch byte limit and never treats caller-supplied `parsedBody` as the original request.
 
-Mounting a Fetch endpoint still requires deployment-specific Host/Origin and admission guards. The SDK owns modern/legacy classification and representation handling; clients must advertise both supported response media types.
+Mounting a Fetch endpoint still requires deployment-specific Host/Origin and admission guards.
+The SDK owns modern/legacy classification and representation handling; clients must advertise both supported response media types.
 Legacy traffic retains its native Accept rejection, while modern responses do not impose that same local 406 rule.
 
 ```mermaid
@@ -136,10 +138,15 @@ Run the deterministic generator explicitly:
 npm run generate:ontology-indexes
 ```
 
-The default output root is `dist/query/v1`:
+The default output root is `query-artifacts/v1`:
+
+This repository-local catalog includes ownership and local import bindings.
+The website independently produces `dist/query/v1` with public inputs.
+Either producer can run without replacing the other catalog.
+The standalone generator refuses destinations inside the public `dist` tree, including directory aliases.
 
 ```text
-dist/query/v1/
+query-artifacts/v1/
 ├── catalog.json
 ├── catalogs/<catalogSha256>.json
 ├── datasets/<datasetSha256>.nq
@@ -183,19 +190,25 @@ Stop and restart it after regeneration.
 If the representation changes incompatibly, introduce a new format version and query-root directory instead of silently reinterpreting format version `1`.
 
 Repository-local stdio setup opens the current core ontology file directly.
-Select filesystem artifact mode explicitly to generate and use `dist/query/v1`.
+Select filesystem artifact mode explicitly to generate and use `query-artifacts/v1`.
 The [local installation guide](local-installation.md#select-a-local-source-or-switch-back-to-direct-browsing) gives the commands for switching sources.
+
+For an existing filesystem installation, regenerate with `npm run generate:ontology-indexes`, change its selected root from `dist/query/v1` to `<repository>/query-artifacts/v1`, and restart the server.
+Explicit independent roots remain supported.
+The repository `npm run serve:mcp-stdio` launcher selects this absolute local root when filesystem mode is requested; command-line and environment roots still take precedence.
+The separately distributed executable retains its HTTP default and relative `dist/query/v1` filesystem fallback.
+An active-publication query requires ownership-policy evidence; a public catalog without that evidence reports `QUERY_CAPABILITY_UNAVAILABLE` instead of claiming no active release.
 
 ## Local runner configuration
 
 The local security boundary is intentionally narrow.
 Only these environment variables are supported:
 
-| Environment variable                           |                      Default | Constraint and effect                                                                                                                     |
-| ---------------------------------------------- | ---------------------------: | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `UNIVERSAL_ONTOLOGY_MCP_PORT`                  |                       `8000` | Decimal integer from `1` through `65535`. Changes both `/mcp` and `/healthz`; update the host URL to match.                               |
-| `UNIVERSAL_ONTOLOGY_QUERY_ROOT`                | `<repository>/dist/query/v1` | Filesystem root containing `catalog.json` and its referenced release indexes. Relative values resolve from the process working directory. |
-| `UNIVERSAL_ONTOLOGY_QUERY_CACHE_MAXIMUM_BYTES` |                   `67108864` | Positive safe integer giving the in-memory parsed query-index LRU byte budget. Accounting uses validated raw index byte lengths.          |
+| Environment variable                           |                           Default | Constraint and effect                                                                                                                     |
+| ---------------------------------------------- | --------------------------------: | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `UNIVERSAL_ONTOLOGY_MCP_PORT`                  |                            `8000` | Decimal integer from `1` through `65535`. Changes both `/mcp` and `/healthz`; update the host URL to match.                               |
+| `UNIVERSAL_ONTOLOGY_QUERY_ROOT`                | `<repository>/query-artifacts/v1` | Filesystem root containing `catalog.json` and its referenced release indexes. Relative values resolve from the process working directory. |
+| `UNIVERSAL_ONTOLOGY_QUERY_CACHE_MAXIMUM_BYTES` |                        `67108864` | Positive safe integer giving the in-memory parsed query-index LRU byte budget. Accounting uses validated raw index byte lengths.          |
 
 For example, to use port 8001 in the current PowerShell session:
 

@@ -182,6 +182,18 @@ class MergeJsonMcpConfigurationTests(unittest.TestCase):
 
 
 class HostConfigurationRenderingTests(unittest.TestCase):
+    def test_explicit_filesystem_mode_uses_the_isolated_repository_catalog(self):
+        entry = set_up_mcp_servers.universal_ontology_mcp_host_configuration_entry(
+            query_artifact_source_kind="file-system",
+        )
+        self.assertEqual(
+            entry["args"][-2:],
+            [
+                "--query-artifact-source=file-system",
+                "--query-artifact-root-directory=query-artifacts/v1",
+            ],
+        )
+
     def test_renders_an_explicit_http_query_artifact_source(self):
         entry = set_up_mcp_servers.universal_ontology_mcp_host_configuration_entry(
             query_artifact_source_kind="http",

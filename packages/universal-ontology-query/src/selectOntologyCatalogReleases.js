@@ -1,5 +1,13 @@
 import { OntologyQueryError } from "./ontologyQueryErrors.js";
 
+function requireActivationPolicy(releases) {
+  if (
+    !releases.length ||
+    releases.some((release) => !release.ownershipPolicySha256)
+  )
+    throw new OntologyQueryError("QUERY_CAPABILITY_UNAVAILABLE");
+}
+
 /** Validate every requested reference before callers consume any release. */
 export function selectOntologyCatalogReleases(
   releases,
@@ -18,7 +26,10 @@ export function selectOntologyCatalogReleases(
   const matchesPreference = (release) =>
     isActive ? release.activePublication : release.latestStableRelease;
 
-  if (!references) return releases.filter(matchesPreference);
+  if (!references) {
+    if (isActive) requireActivationPolicy(releases);
+    return releases.filter(matchesPreference);
+  }
 
   const releasesByFamily = new Map();
   for (const release of releases) {
@@ -34,6 +45,7 @@ export function selectOntologyCatalogReleases(
       throw new OntologyQueryError("UNKNOWN_ONTOLOGY_ARTIFACT_FAMILY", {
         message: `Ontology artifact family "${familyId}" is not cataloged.`,
       });
+    if (isActive) requireActivationPolicy(family);
 
     const matches = isExact
       ? family.filter((release) => release.versionTag === versionTag)

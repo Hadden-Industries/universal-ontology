@@ -43,7 +43,8 @@ Term and field citations have their own `resourceHandle`; pass it to the same co
 Use `find_entity_connections` with two entity handles from one view to inspect asserted relationships.
 `close_ontology` releases a view.
 
-RDF/XML and Turtle are supported. An extensionless file defaults to RDF/XML.
+RDF/XML and Turtle are supported.
+An extensionless file defaults to RDF/XML.
 Use `--ontology-format=turtle` for an extensionless Turtle source.
 A tool caller can supply `format` on open.
 To compare OwlAPI mapping modes, call `open_ontology` with the authorized path and `parsingMode` set to `preserve` or `compatible`.
@@ -131,7 +132,7 @@ Before changing active files, setup verifies the staged GitHub executable with `
 That protocol probe requires the exact `universal-ontology` server identity and the documented tools for the selected mode.
 
 For the direct core, the verifier searches for Person, resolves its exact IRI, reads the term card and runs a bounded connection query before activation.
-Explicit filesystem-artifact verification reads the generated `dist/query/v1` tree.
+Explicit filesystem-artifact verification reads the generated `query-artifacts/v1` tree.
 HTTP verification uses the selected remote source and a unique operating-system-temporary `--cache-directory`, then closes the MCP process and removes that cache.
 
 Verification therefore tests the actual selected data path without depending on or mutating the developer's persistent HTTP runtime cache.
@@ -218,11 +219,11 @@ For an existing consumer of pre-generated filesystem artifacts, select that mode
 .\.venv\Scripts\python.exe .\scripts\set_up_mcp_servers.py --universal-ontology-query-artifact-source=file-system
 ```
 
-This explicit filesystem mode runs `npm run generate:ontology-indexes`, verifies a real query against `dist/query/v1`, and renders these application arguments into all three supported host documents:
+This explicit filesystem mode runs `npm run generate:ontology-indexes`, verifies a real query against `query-artifacts/v1`, and renders these application arguments into all three supported host documents:
 
 ```text
 --query-artifact-source=file-system
---query-artifact-root-directory=dist/query/v1
+--query-artifact-root-directory=query-artifacts/v1
 ```
 
 The repository-rooting bootstrap resolves that relative directory after changing the MCP child process to the checkout root.
@@ -642,7 +643,7 @@ command = "node"
 args = [
   "C:\\absolute\\path\\to\\universal-ontology-mcp-server.mjs",
   "--query-artifact-source=file-system",
-  "--query-artifact-root-directory=C:\\absolute\\path\\to\\universal-ontology\\dist\\query\\v1",
+  "--query-artifact-root-directory=C:\\absolute\\path\\to\\universal-ontology\\query-artifacts\\v1",
 ]
 ```
 

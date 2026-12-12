@@ -34,7 +34,8 @@
         "policy/authorities/*.provenance.json",
         "tests/fixtures/ontology-policy/authorities/derived/*.provenance.json",
         "**/third-party/**",
-        "dist/**"
+        "dist/**",
+        "query-artifacts/**"
       ],
       "allowSourceRewrites": false,
       "owner": "Designated producer, package manager or retained-artifact owner",
@@ -52,6 +53,7 @@
       "paths": [
         "dist/**/*.jsonld",
         "dist/query/**/*.json",
+        "query-artifacts/**/*.json",
         "dist/full-ontology-build.json",
         "dist/release-work/universal-ontology-mcp-application-bundle.json",
         "dist/releases/**/*.spdx.json",

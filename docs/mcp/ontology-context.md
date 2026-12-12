@@ -102,14 +102,16 @@ Source quality is always unassessed; recorded citation presence is not authority
 Save the authoring file, generate a separate output directory, and restart the local server with that directory as `UNIVERSAL_ONTOLOGY_QUERY_ROOT`:
 
 ```powershell
-npm run generate:ontology-indexes -- --source core/universal-core.owl --family universal/core --catalog core/catalog-v001.xml --output dist/query/working
-$env:UNIVERSAL_ONTOLOGY_QUERY_ROOT = "dist/query/working"
+npm run generate:ontology-indexes -- --source core/universal-core.owl --family universal/core --catalog core/catalog-v001.xml --output query-artifacts/working
+$env:UNIVERSAL_ONTOLOGY_QUERY_ROOT = "query-artifacts/working"
 npm run serve:mcp-development
 ```
 
 Use the actual saved authoring filename in `--source`.
 Generation is explicit, has no watcher, and never rewrites the source.
-The catalog accepts contained local RDF/XML and Turtle imports. It rejects remote mappings, ambiguous entries, unsupported directives, and escaping paths. Capture and pre-publication checks detect changed source/catalog/policy inputs.
+The catalog accepts contained local RDF/XML and Turtle imports.
+It rejects remote mappings, ambiguous entries, unsupported directives, and escaping paths.
+Capture and pre-publication checks detect changed source/catalog/policy inputs.
 Immutable objects are written before the catalog is replaced.
 
 ## Bounds and interpretation

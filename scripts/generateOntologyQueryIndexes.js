@@ -5,6 +5,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { readOntologySourceCatalog } from "./build/readOntologySourceCatalog.js";
 import { readOntologyOwnershipInventory } from "./build/readOntologyOwnershipInventory.js";
+import {
+  assertLocalOntologyQueryDestination,
+  LOCAL_ONTOLOGY_QUERY_ARTIFACT_ROOT,
+} from "./ontologyQueryArtifactRoots.js";
 
 import { createOntologyQueryArtifacts } from "./build/createOntologyQueryArtifacts.js";
 import {
@@ -82,6 +86,11 @@ export async function generateOntologyQueryIndexes({
     throw new TypeError("outputDirectory is required.");
   }
 
+  await assertLocalOntologyQueryDestination({
+    outputDirectory,
+    repositoryRoot,
+  });
+
   const { ontologySources } = sourceFile
     ? {
         ontologySources: [
@@ -113,6 +122,13 @@ export async function generateOntologyQueryIndexes({
     // in-memory builder itself may still represent an empty fixture catalog.
     throw new Error("No eligible immutable ontology releases were found.");
   }
+
+  // Check every existing descendant alias before writing the first object.
+  for (const relativePath of artifactContentsByRelativePath.keys())
+    await assertLocalOntologyQueryDestination({
+      outputDirectory: resolveOutputPath(outputDirectory, relativePath),
+      repositoryRoot,
+    });
 
   // Every immutable object is made durable before catalog publication. A
   // failure therefore leaves the preceding catalog complete and queryable.
@@ -161,7 +177,11 @@ async function runFromCommandLine() {
   const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
   const outputDirectory = values.output
     ? resolve(values.output)
-    : fileURLToPath(new URL("../dist/query/v1/", import.meta.url));
+    : resolve(repositoryRoot, LOCAL_ONTOLOGY_QUERY_ARTIFACT_ROOT);
+  await assertLocalOntologyQueryDestination({
+    outputDirectory,
+    repositoryRoot,
+  });
   const sourceFile = values.source ? resolve(values.source) : undefined;
   if (sourceFile) {
     const path = relative(repositoryRoot, sourceFile);

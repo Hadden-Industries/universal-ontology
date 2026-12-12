@@ -165,3 +165,27 @@ test("the adapter binds the repository root", () => {
     f.close();
   }
 });
+
+test("ignored local query catalogs keep native generated JSON checks and producer ownership", async () => {
+  const f = fixture();
+  try {
+    f.put("authored.json", '{\n  "value": 1\n}\n');
+    f.put(".gitignore", "node_modules/\nquery-artifacts/\n");
+    const path = "query-artifacts/v1/catalog.json";
+    f.put(path, '{\n  "localCatalog": true\n}\n');
+    const events = await checked(f.directory);
+    expect(events.some((event) => event.path === path)).toBe(true);
+    expect(events.at(-1).contractSatisfied).toBe(true);
+    const before = readFileSync(join(f.directory, path));
+    expect(
+      command(f.directory, "normalize", ["--write", "--", path]).status,
+    ).toBe(2);
+    expect(readFileSync(join(f.directory, path))).toEqual(before);
+    f.put(path, '{"broken":');
+    const invalid = await checked(f.directory);
+    expect(invalid.at(-1).contractSatisfied).toBe(false);
+    expect(invalid.some((event) => event.path === path)).toBe(true);
+  } finally {
+    f.close();
+  }
+});
