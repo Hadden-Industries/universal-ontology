@@ -486,6 +486,87 @@ test("keeps qualified and undecodable import IRIs behind exact catalog bindings"
   }
 });
 
+test("rejects malformed percent escapes before producing a query dataset", async () => {
+  const root = await mkdtemp(join(tmpdir(), "uo-query-invalid-path-"));
+  const malformed =
+    "https://haddenindustries.com/ontology/universal/%ZZ/20260101";
+  try {
+    const source = `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:owl="http://www.w3.org/2002/07/owl#">
+  <owl:Ontology rdf:about=""><owl:imports rdf:resource="${malformed}"/></owl:Ontology>
+</rdf:RDF>`;
+    const ontologySources = [
+      await ontologySource(root, "universal/core/20260101", source),
+    ];
+    await expect(
+      createOntologyQueryArtifacts({ ontologySources, workerCount: 1 }),
+    ).rejects.toThrow(/malformed percent escape/u);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  ["a-preview", "b-exact"],
+  ["b-preview", "a-exact"],
+])(
+  "recognizes a reached bare catalog binding independent of capture order (%s, %s)",
+  async (previewRoot, exactRoot) => {
+    const root = await mkdtemp(join(tmpdir(), "uo-query-shared-import-route-"));
+    const base = "https://haddenindustries.com/ontology/universal";
+    const bare = `${base}/dep/20260101`;
+    const preview = `${bare}?view=preview`;
+    const encoded = `${base}/%64ep/20260101`;
+    const xml = (
+      iri,
+    ) => `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:owl="http://www.w3.org/2002/07/owl#">
+      <owl:Ontology rdf:about="">${iri ? `<owl:imports rdf:resource="${iri}"/>` : ""}</owl:Ontology>
+    </rdf:RDF>`;
+    try {
+      const source = join(root, "src");
+      const dependency = await ontologySource(
+        source,
+        "universal/dep/20260101",
+        xml(),
+      );
+      const ontologySources = await Promise.all([
+        ontologySource(
+          source,
+          `universal/${previewRoot}/20260101`,
+          xml(preview),
+        ),
+        ontologySource(source, `universal/${exactRoot}/20260101`, xml(bare)),
+        ontologySource(source, "universal/z-encoded/20260101", xml(encoded)),
+      ]);
+      const { catalog } = await createOntologyQueryArtifacts({
+        ontologySources,
+        repositoryRoot: root,
+        workerCount: 1,
+        sourceCatalog: {
+          sha256: "a".repeat(64),
+          bindings: new Map([
+            [preview, dependency.sourcePath],
+            [bare, dependency.sourcePath],
+          ]),
+        },
+      });
+      const actual = catalog.releases.find(
+        ({ sourceArtifactRelativePath }) =>
+          sourceArtifactRelativePath === dependency.outputPath,
+      );
+      const encodedRequest = catalog.releases.find(
+        ({ sourceArtifactRelativePath }) =>
+          sourceArtifactRelativePath === "universal/z-encoded/20260101",
+      );
+      expect(encodedRequest.importCoverage.resolved).toEqual([
+        { importIri: encoded, snapshotId: actual.snapshotId },
+      ]);
+      expect(encodedRequest.importCoverage.unresolved).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
 test("a reserved path character has the same relative import base in aliases and website references", async () => {
   const root = await mkdtemp(join(tmpdir(), "uo-alias-relative-base-"));
   const name = "universal/A#B";

@@ -191,17 +191,17 @@ export async function createOntologyQueryArtifacts({
   const capturedByPath = new Map(
     inputs.map((input) => [resolve(input.sourcePath), input]),
   );
+  const reachedCatalogBindings = new Map();
   const unavailableImports = new Set();
   // Iterate only imports actually declared by captured sources. A catalog is
   // a resolver, never an instruction to ingest all of its entries.
   for (let index = 0; index < renderedIndexes.length; index += 1) {
     for (const importIri of renderedIndexes[index].declaredImports) {
       const sourcePath = sourceCatalog?.bindings.get(importIri);
-      if (
-        !sourcePath ||
-        capturedByPath.has(resolve(sourcePath)) ||
-        unavailableImports.has(importIri)
-      )
+      if (!sourcePath) continue;
+      const sourceKey = resolve(sourcePath);
+      reachedCatalogBindings.set(importIri, sourceKey);
+      if (capturedByPath.has(sourceKey) || unavailableImports.has(importIri))
         continue;
       if (!repositoryRoot)
         throw new TypeError("Catalog import capture requires repositoryRoot.");
@@ -238,7 +238,7 @@ export async function createOntologyQueryArtifacts({
         }
         throw error;
       }
-      capturedByPath.set(resolve(sourcePath), importedInput);
+      capturedByPath.set(sourceKey, importedInput);
       if (capturedByPath.size > 256)
         throw new RangeError("Generation import limit exceeded.");
       inputs.push(importedInput);
@@ -251,14 +251,22 @@ export async function createOntologyQueryArtifacts({
     }
   }
   const stableVersionByFamily = new Map();
-  const capturedByRoute = new Map(
-    inputs
-      .filter(
-        ({ outputPath, sourceArtifactUrl }) =>
-          ontologyPublicationFilePath(sourceArtifactUrl) === outputPath,
-      )
-      .map((input) => [input.outputPath, input]),
-  );
+  const capturedByRoute = new Map();
+  function recordCapturedRoute(input, iri) {
+    const route = ontologyPublicationFilePath(iri);
+    if (route !== input.outputPath) return;
+    const previous = capturedByRoute.get(route);
+    capturedByRoute.set(
+      route,
+      previous === undefined || previous === input ? input : null,
+    );
+  }
+  for (const input of inputs)
+    recordCapturedRoute(input, input.sourceArtifactUrl);
+  for (const [iri, sourceKey] of reachedCatalogBindings) {
+    const input = capturedByPath.get(sourceKey);
+    if (input) recordCapturedRoute(input, iri);
+  }
 
   for (const input of inputs) {
     if (!STABLE_RELEASE_NAME_PATTERN.test(input.versionTag)) {
@@ -303,12 +311,13 @@ export async function createOntologyQueryArtifacts({
       const resolved = [];
       const unresolved = [];
       for (const importIri of renderedIndex.declaredImports) {
+        const route = ontologyPublicationFilePath(importIri);
         const path = sourceCatalog?.bindings.get(importIri);
         const target = path
           ? capturedByPath.get(resolve(path))
           : (inputs.find(
               ({ sourceArtifactUrl }) => sourceArtifactUrl === importIri,
-            ) ?? capturedByRoute.get(ontologyPublicationFilePath(importIri)));
+            ) ?? capturedByRoute.get(route));
         if (target) {
           resolved.push({ importIri, snapshotId: target.snapshotId });
         } else {

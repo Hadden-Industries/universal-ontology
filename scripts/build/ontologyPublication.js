@@ -27,6 +27,8 @@ export function ontologyPublicationPath(iri) {
 
 /** A captured file can match the spelling of an undecorated publication path. */
 export function ontologyPublicationFilePath(iri) {
+  if (/%(?![0-9a-f]{2})/iu.test(iri))
+    throw new URIError("An ontology IRI contains a malformed percent escape.");
   if (/[?#]/u.test(iri)) return undefined;
   try {
     return ontologyPublicationPath(iri);
