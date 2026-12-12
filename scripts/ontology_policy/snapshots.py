@@ -30,7 +30,9 @@ def detect_format(locator: str, raw: bytes) -> str:
     suffix = Path(locator.split(":", 1)[-1]).suffix.lower()
     if suffix in _FORMATS:
         return _FORMATS[suffix]
-    head = raw.lstrip()[:200]
+    # Inspect the encoding marker only for syntax detection; captured bytes and
+    # their reviewed digest retain the original UTF-8 BOM.
+    head = raw.removeprefix(b"\xef\xbb\xbf").lstrip()[:200]
     return "xml" if head.startswith(b"<") else "turtle"
 
 

@@ -13,6 +13,7 @@ import {
 import { OntologyQueryCatalogSchema } from "universal-ontology-query/schemas";
 
 import { renderOntologyAssetsWithWorkers } from "./ontologyAssetWorkerPool.js";
+import { MAX_ONTOLOGY_GENERATION_SOURCE_BYTE_LENGTH } from "./ontologySourceLimits.js";
 import {
   ontologyPublicationBaseIri,
   ontologyPublicationFilePath,
@@ -26,7 +27,7 @@ const IMMUTABLE_RELEASE_NAME_PATTERN = /^(?:\d{8}|v[1-9][0-9]*)$/u;
 async function captureSource(sourcePath) {
   const handle = await open(sourcePath, "r");
   try {
-    const maximum = 8 * 1024 * 1024;
+    const maximum = MAX_ONTOLOGY_GENERATION_SOURCE_BYTE_LENGTH;
     if ((await handle.stat()).size > maximum)
       throw new RangeError("Ontology source exceeds 8 MiB.");
     const buffer = Buffer.alloc(maximum + 1);

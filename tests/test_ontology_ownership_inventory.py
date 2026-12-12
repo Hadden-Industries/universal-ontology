@@ -3,6 +3,7 @@
 import ast
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -10,12 +11,125 @@ import unittest
 from pathlib import Path
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPOSITORY_ROOT / "scripts"))
 OWNERSHIP_BRIDGE = (
     REPOSITORY_ROOT / "scripts" / "build" / "readOntologyOwnershipInventory.js"
 )
 
 
 class OntologyOwnershipInventoryTests(unittest.TestCase):
+    def test_initial_active_capture_stops_at_generation_bound_before_parsing(self):
+        from ontology_policy.modules import load_owned_modules
+        from rdflib import RDF, RDFS, Graph, Literal, Namespace, URIRef
+
+        core = next(
+            module
+            for module in load_owned_modules()
+            if str(module.ontology_iri).removesuffix("/").endswith("/universal/core")
+        )
+        uop = Namespace("https://haddenindustries.com/ontology/policy#")
+        uoa = Namespace("https://haddenindustries.com/ontology/policy/activation/")
+        graph = Graph()
+        for triple in (
+            (uoa.ActiveSet, RDF.type, uop.ActiveSet),
+            (uoa.ActiveSet, uop.module, core.iri),
+            (core.iri, RDF.type, uop.OwnedModule),
+            (core.iri, RDFS.label, Literal("Core")),
+            (core.iri, uop.ontologyIri, core.ontology_iri),
+            (core.iri, uop.workingPath, Literal(core.working_path)),
+            (core.iri, uop.activeVersionIri, core.active_version_iri),
+            (core.iri, uop.activeArtifactPath, Literal(core.active_artifact_path)),
+            (core.iri, uop.activeContentDigest, Literal(core.active_content_digest)),
+        ):
+            graph.add(triple)
+        for namespace in core.owned_namespaces:
+            graph.add((core.iri, uop.ownedNamespace, URIRef(namespace)))
+        with tempfile.TemporaryDirectory(prefix="uo-initial-capture-") as temporary:
+            root = Path(temporary)
+            shutil.copytree(
+                REPOSITORY_ROOT / "scripts/ontology_policy",
+                root / "scripts/ontology_policy",
+                ignore=shutil.ignore_patterns("__pycache__"),
+            )
+            shutil.copy2(
+                REPOSITORY_ROOT / "scripts/ontology_run_purpose.py",
+                root / "scripts/ontology_run_purpose.py",
+            )
+            (root / "policy").mkdir()
+            (root / "policy/activation.ttl").write_text(
+                graph.serialize(format="turtle"), encoding="utf-8"
+            )
+            active = root / core.active_artifact_path
+            active.parent.mkdir(parents=True)
+            shutil.copy2(REPOSITORY_ROOT / core.active_artifact_path, active)
+            # Observe the real Python capture; replace no parsing or admission decision.
+            observer = """
+import json as _probe_json
+_probe_root = Path(__file__).resolve().parents[2]
+_probe_open = Path.open
+_probe_parse = parse_module_bytes
+class _CaptureReader:
+    def __init__(self, stream): self.stream = stream
+    def __enter__(self): return self
+    def __exit__(self, *error): self.stream.close()
+    def read(self, size=-1):
+        raw = self.stream.read(size)
+        with _probe_open(_probe_root / 'read-log.jsonl', 'a', encoding='utf-8') as log:
+            log.write(_probe_json.dumps({'requested':size,'observed':len(raw)}) + '\\n')
+        return raw
+def _observe_capture(path, mode='r', *args, **kwargs):
+    stream = _probe_open(path, mode, *args, **kwargs)
+    return _CaptureReader(stream) if mode == 'rb' and '/src/universal/core/' in path.as_posix() else stream
+def parse_module_bytes(*args, **kwargs):
+    (_probe_root / 'parser-called').write_text('yes')
+    return _probe_parse(*args, **kwargs)
+Path.open = _observe_capture
+"""
+            with (root / "scripts/ontology_policy/snapshots.py").open(
+                "a", encoding="utf-8"
+            ) as handle:
+                handle.write(observer)
+            script = """
+const fs = await import('node:fs/promises');
+const { join } = await import('node:path');
+const assert = (await import('node:assert/strict')).default;
+const { readOntologyOwnershipInventory } = await import(process.argv[1]);
+const [repository,fixture,activePath] = process.argv.slice(2);
+await fs.symlink(join(repository,'.venv'),join(fixture,'.venv'),process.platform==='win32'?'junction':'dir');
+const normal = await readOntologyOwnershipInventory(fixture);
+assert.equal(normal.modules.length,1);
+await normal.assertUnchanged();
+assert.equal(await fs.readFile(join(fixture,'parser-called'),'utf8'),'yes');
+await fs.unlink(join(fixture,'parser-called'));
+await fs.writeFile(join(fixture,'read-log.jsonl'),'');
+const maximum = 8*1024*1024;
+await fs.truncate(join(fixture,activePath),maximum+4096);
+let failure;
+try { await readOntologyOwnershipInventory(fixture); } catch(error) { failure=error; }
+assert(failure);
+const reads=(await fs.readFile(join(fixture,'read-log.jsonl'),'utf8')).trim().split('\\n').map(line=>JSON.parse(line));
+assert.deepEqual(reads,[{requested:maximum+1,observed:maximum+1}]);
+await assert.rejects(fs.stat(join(fixture,'parser-called')),error=>error.code==='ENOENT');
+assert.match(String(failure),/exceeds the maximum of 8388608 bytes/);
+"""
+            result = subprocess.run(
+                [
+                    "node",
+                    "--input-type=module",
+                    "--eval",
+                    script,
+                    OWNERSHIP_BRIDGE.as_uri(),
+                    str(REPOSITORY_ROOT),
+                    str(root),
+                    core.active_artifact_path,
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=40,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_active_rechecks_are_bounded_and_preserve_the_public_projection(self):
         # This real Node -> Python integration belongs to the Node-backed
         # Python family, whose CI job provisions the repository environment.

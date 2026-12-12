@@ -66,6 +66,7 @@ def require_coherent_import_pins(sources: list[ModuleSource]) -> None:
         str(source.module.ontology_iri).removesuffix("/"): module_version_iri(source)
         for source in sources
     }
+    families = sorted(versions, key=len, reverse=True)
     for source in sources:
         for header in source.graph.subjects(RDF.type, OWL.Ontology):
             for target in source.graph.objects(header, OWL.imports):
@@ -82,10 +83,18 @@ def require_coherent_import_pins(sources: list[ModuleSource]) -> None:
                 iri = urlunsplit(
                     (parts.scheme, parts.netloc, parts.path.removesuffix("/"), "", "")
                 )
-                # The final path component identifies a version only for the
-                # corresponding ontology, even when sibling names share text.
-                ontology = iri if iri in versions else iri.rpartition("/")[0]
-                if ontology in versions and (
+                # Recognize the reviewed family boundary before matching its
+                # exact pin. Empty or extra path segments remain owned imports;
+                # an adjacent name such as core-other remains a foreign family.
+                ontology = next(
+                    (
+                        family
+                        for family in families
+                        if iri == family or iri.startswith(family + "/")
+                    ),
+                    None,
+                )
+                if ontology is not None and (
                     iri == ontology or target != versions[ontology]
                 ):
                     raise ContextError(

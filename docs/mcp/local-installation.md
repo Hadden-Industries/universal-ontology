@@ -85,7 +85,7 @@ HTTPS authenticates the configured origin under the operator's CA trust policy.
 
 - A trusted checkout of this repository and Git.
 - Python 3.11 or later in the checkout's `.venv` when using the repository-local installation command below.
-  The script itself uses only the standard library and the repository's shared command/repository helpers.
+  Direct-document setup uses the checkout's locked RDF dependencies to verify the reviewed Core.
 - Node.js 24 or later for the source-checkout and local npm-tarball forms.
   The self-contained archives carry the pinned Node.js 26.14.0 runtime.
 - npm using the repository lockfile.

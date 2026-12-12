@@ -4,6 +4,7 @@ import { createReadStream } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { MAX_ONTOLOGY_GENERATION_SOURCE_BYTE_LENGTH } from "./ontologySourceLimits.js";
 
 const ownershipInputs = [
   "policy/activation.ttl",
@@ -68,13 +69,21 @@ export async function readOntologyOwnershipInventory(repositoryRoot) {
     "from ontology_policy.snapshots import read_activated_module",
     "inventory = []",
     "for module in load_owned_modules():",
-    "    active = read_activated_module(module)",
+    "    active = read_activated_module(module, max_bytes=int(sys.argv[1]))",
     "    inventory.append([dict(ontologyIri=str(module.ontology_iri), ownedNamespaces=list(module.owned_namespaces), workingPath=module.working_path, activeArtifactPath=active.locator, activeContentDigest=active.digest), len(active.raw)])",
     "print(json.dumps(inventory))",
   ].join("\n");
   const { stdout } = await promisify(execFile)(
     python,
-    ["-I", "-B", "-X", "utf8", "-c", script],
+    [
+      "-I",
+      "-B",
+      "-X",
+      "utf8",
+      "-c",
+      script,
+      String(MAX_ONTOLOGY_GENERATION_SOURCE_BYTE_LENGTH),
+    ],
     {
       // Match the import root used by the repository's Python script entry points.
       cwd: join(repositoryRoot, "scripts"),

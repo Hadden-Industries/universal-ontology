@@ -11,6 +11,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from rdflib import Graph
+from rdflib.compare import isomorphic
+
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPOSITORY_ROOT / "scripts"))
 
@@ -259,6 +262,14 @@ class SourceAssemblyTest(unittest.TestCase):
             (str(core.ontology_iri) + "20260714", False),
             (str(core.ontology_iri) + "20260714?format=application/rdf+xml", False),
             (str(core.ontology_iri) + "20260714#rdf/xml", False),
+            (str(core.ontology_iri) + "/20260714", False),
+            (str(core.ontology_iri) + "20260714//", False),
+            (str(core.active_version_iri) + "//", False),
+            (str(core.ontology_iri) + "nested/20260714", False),
+            (
+                "https://haddenindustries.com/ontology/universal/core-other//20260714",
+                True,
+            ),
         ):
             content = f"""
                 <{extended.ontology_iri}> a <http://www.w3.org/2002/07/owl#Ontology> ;
@@ -278,6 +289,32 @@ class SourceAssemblyTest(unittest.TestCase):
         dependant = parse_module_bytes(extended, "fixture.ttl", literal_import.encode())
         with self.assertRaisesRegex(ContextError, "IRI"):
             require_coherent_import_pins([core_source, dependant])
+
+    def test_real_extensionless_bom_artifact_keeps_its_reviewed_bytes_and_xml_graph(
+        self,
+    ):
+        core = next(
+            module
+            for module in self.modules
+            if str(module.ontology_iri).removesuffix("/").endswith("/universal/core")
+        )
+        raw = (
+            b"\xef\xbb\xbf" + (REPOSITORY_ROOT / core.active_artifact_path).read_bytes()
+        )
+        with patch("rdflib.NORMALIZE_LITERALS", False):
+            explicit = Graph().parse(data=raw, format="xml")
+        self.assertGreater(len(explicit), 0)
+        digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+        selected = dataclasses.replace(core, active_content_digest=digest)
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = root / core.active_artifact_path
+            path.parent.mkdir(parents=True)
+            path.write_bytes(raw)
+            captured = read_activated_module(selected, root, max_bytes=len(raw))
+        self.assertEqual(captured.raw, raw)
+        self.assertEqual(captured.digest, digest)
+        self.assertTrue(isomorphic(captured.graph, explicit))
 
     def test_correct_dated_path_and_digest_do_not_hide_wrong_authored_version(self):
         core = self.modules[0]
