@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pyshacl
 from ontology_run_purpose import RunPurpose
-from rdflib import Graph
+from rdflib import BNode, Graph
 
 from .authorities import (
     AUTHORITIES_DIRECTORY,
@@ -95,8 +95,9 @@ def validate_sources(
     ``comparisons`` maps module IRIs to previous snapshots (``None`` when
     unavailable). A candidate qualification requires a comparison for every
     module; a critical-fix run requires an approved ``scope_reference`` and
-    reports only the changed subjects, their referrers and the header, never
-    qualifying activation. Raises ``ContextError``, ``InputError``,
+    reports only changed or added subjects and surviving referrers to deletions,
+    including affected headers and anonymous axioms, never qualifying activation.
+    Raises ``ContextError``, ``InputError``,
     ``AuthorityError`` or ``PolicyDefinitionError`` for status 2 conditions
     rather than reporting them as (non-)conformance.
     """
@@ -168,17 +169,22 @@ def validate_sources(
 
 
 def _restrict_to_fix_scope(results, context: Graph):
-    """Keep results on changed or added subjects, survivors referring to deleted subjects, and headers."""
+    """Keep changed or added subjects and surviving referrers, including affected headers."""
 
     from .namespaces import UOC
 
     in_scope = {
-        str(s)
+        s
         for s, kind in context.subject_objects(UOC.changeKind)
         if kind in (UOC.Changed, UOC.Added)
     }
-    in_scope |= {str(s) for s in context.subjects(UOC.refersToDeleted, None)}
-    return tuple(r for r in results if r.focus_node in in_scope)
+    in_scope |= set(context.subjects(UOC.refersToDeleted, None))
+    # Native reports spell blank-node focuses as _:label. Preserve that exact
+    # identity so affected anonymous axioms survive summary filtering too.
+    focus_names = {
+        focus.n3() if isinstance(focus, BNode) else str(focus) for focus in in_scope
+    }
+    return tuple(r for r in results if r.focus_node in focus_names)
 
 
 def _count_targeted(data: Graph, policy: Policy) -> int:

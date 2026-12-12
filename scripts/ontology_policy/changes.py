@@ -82,3 +82,38 @@ def classify_changes(
             )
             facts[root] = ChangeKind.UNCHANGED if same else ChangeKind.CHANGED
     return facts
+
+
+def deleted_subject_referrers(source: ModuleSource, deleted: set[URIRef]):
+    """Yield surviving owned focus nodes whose rooted structure refers to a deletion.
+
+    RDFLib's reverse indexes find the relevant assertions without rescanning a
+    module for every deletion. Walk backwards through anonymous structure and
+    axiom attachments, matching ``rooted_closure`` without following incoming
+    links through another named entity. Shared anonymous structures can reach
+    several owners; each deletion keeps its own cycle-protected traversal.
+    """
+    if not deleted:
+        return
+    graph = source.graph
+    owned = owned_subjects(source)
+    for gone in deleted:
+        pending = list(graph.subjects(None, gone))
+        pending.extend(graph.subjects(gone, None))
+        seen = set()
+        while pending:
+            subject = pending.pop()
+            if subject in seen:
+                continue
+            seen.add(subject)
+            if subject in owned:
+                yield subject, gone
+            if isinstance(subject, BNode):
+                pending.extend(graph.subjects(None, subject))
+            # Axiom annotations belong to their annotated source even when
+            # that source has no outgoing link to the axiom node itself.
+            pending.extend(
+                root
+                for root in graph.objects(subject, OWL.annotatedSource)
+                if root in owned
+            )

@@ -9,7 +9,7 @@ from __future__ import annotations
 from ontology_run_purpose import RunPurpose
 from rdflib import OWL, RDF, Graph, Literal, URIRef
 
-from .changes import ChangeKind, classify_changes
+from .changes import ChangeKind, classify_changes, deleted_subject_referrers
 from .namespaces import UOC, UOP
 from .snapshots import ModuleSource, owned_subjects
 
@@ -111,6 +111,7 @@ def build_validation_graph(
     context.add((UOC.context, UOC.run, run))
     context.add((run, RDF.type, UOC.Run))
     context.add((run, UOC.purpose, purpose.iri))
+    deleted = set()
     for source in sources:
         module = source.module
         context.add((run, UOC.module, module.iri))
@@ -136,7 +137,6 @@ def build_validation_graph(
                 Literal(f"{previous.locator} {previous.digest}"),
             )
         )
-        deleted = set()
         for subject, kind in classify_changes(source, previous).items():
             if kind == ChangeKind.DELETED:
                 deleted.add(subject)
@@ -153,10 +153,12 @@ def build_validation_graph(
                         }[kind],
                     )
                 )
-        for gone in deleted:
-            for referrer in set(source.graph.subjects(None, gone)):
-                if isinstance(referrer, URIRef):
-                    context.add((referrer, UOC.refersToDeleted, gone))
+
+    # A survivor may precede the module that deletes its target. Resolve only
+    # after classifying the complete set, against current source graphs alone.
+    for source in sources:
+        for referrer, gone in deleted_subject_referrers(source, deleted):
+            context.add((referrer, UOC.refersToDeleted, gone))
 
     union = Graph()
     for source in sources:
