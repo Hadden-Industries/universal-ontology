@@ -16,8 +16,9 @@ const rdfs = "http://www.w3.org/2000/01/rdf-schema#";
  */
 export function documentProjectionPolicy({ ontologyIRI, versionIRI }) {
   const ontology = ontologyIRI?.value ?? "";
+  const historicalIdentity = historicalIsoSeries.exec(ontology);
   const [, publicationRoot, candidate] =
-    uoSeries.exec(ontology) ?? historicalIsoSeries.exec(ontology) ?? [];
+    uoSeries.exec(ontology) ?? historicalIdentity ?? [];
   const series =
     candidate && hasOntologyProjectionHistory(`/${candidate}/`)
       ? candidate
@@ -26,9 +27,13 @@ export function documentProjectionPolicy({ ontologyIRI, versionIRI }) {
   const version = versionIRI?.value?.startsWith(prefix)
     ? versionIRI.value.slice(prefix.length)
     : "";
+  const namedEditionThree =
+    historicalIdentity &&
+    series === "iso-iec/11179/-3/ed-3" &&
+    version === "v1";
   if (
     !series ||
-    !/^\d{8}$/.test(version) ||
+    (!namedEditionThree && !/^\d{8}$/.test(version)) ||
     !OntologyVersionTagSchema.safeParse(version).success
   )
     return {

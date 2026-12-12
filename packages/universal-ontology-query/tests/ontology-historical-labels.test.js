@@ -269,6 +269,59 @@ test.each(["20260415", "20260610"])(
   },
 );
 
+test("the published ISO edition 3 v1 document retains original definition evidence", async () => {
+  const series = "iso-iec/11179/-3/ed-3";
+  const source = await readFile(
+    new URL(`../../../src/${series}/v1`, import.meta.url),
+  );
+  const entityIdentifier = {
+    identifierKind: "entity_iri",
+    identifierValue: `http://standards.iso.org/${series}/booleanDatatype`,
+  };
+  const release = await createInMemoryOntologyReleaseArtifact({
+    ontologyArtifactFamilyId: series,
+    versionTag: "v1",
+    transformSource: () => source.toString("utf8"),
+  });
+  const query = createNodeOntologyQueryModule(
+    createInMemoryOntologyQueryArtifactRepositoryFixture([release]),
+  );
+  const direct = await loadOntologyDocument({
+    bytes: source,
+    documentIRI: "file:///arbitrary/location",
+    format: "rdfxml",
+    parsingMode: "compatible",
+  });
+  try {
+    const artifact = await query.getOntologyEntityContext({
+      entityIdentifier,
+      rootSnapshotId: release.catalogRelease.snapshotId,
+      graphSelection: "source_graph",
+      depth: 0,
+    });
+    const raw = direct.getContext({ entityIdentifier, depth: 0 });
+    const definitions = ({ context }) =>
+      context.nodes[0].definitions
+        .map(({ predicateIri, term }) => [predicateIri, term.value])
+        .sort();
+    expect(definitions(artifact)).not.toHaveLength(0);
+    expect(definitions(raw)).toEqual(definitions(artifact));
+    for (const other of [
+      `http://standards.iso.org/${series}/v2`,
+      `${base}core/v1`,
+    ]) {
+      const policy = documentProjectionPolicy({
+        ontologyIRI: oxigraph.namedNode(other.slice(0, -2)),
+        versionIRI: oxigraph.namedNode(other),
+      });
+      expect(policy.interpretation).toBe("unverified_release_metadata");
+    }
+  } finally {
+    direct.close();
+    await query.close();
+  }
+});
+
 test("historical context and lexical queries retain the same original SKOS definition", async () => {
   const versionTag = "20260610";
   const definition = "A lexical witness for a historical snapshot.";
