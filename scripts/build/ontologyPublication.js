@@ -25,6 +25,17 @@ export function ontologyPublicationPath(iri) {
   ).replace(/\/$/u, "");
 }
 
+/** A captured file can match the spelling of an undecorated publication path. */
+export function ontologyPublicationFilePath(iri) {
+  if (/[?#]/u.test(iri)) return undefined;
+  try {
+    return ontologyPublicationPath(iri);
+  } catch (error) {
+    if (error instanceof URIError) return undefined;
+    throw error;
+  }
+}
+
 /** Encode an output route as an IRI without treating a filename as URL syntax. */
 export function publishedOntologyIri(path) {
   return (

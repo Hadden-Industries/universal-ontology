@@ -1,10 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { posix } from "node:path";
-import { SaxesParser } from "@rubensworks/saxes";
 import rdfCanonize from "rdf-canonize";
 import { RdfXmlParser } from "rdfxml-streaming-parser";
 import { parseRdfXmlToQuads } from "../rdfXmlToJsonLd.js";
-import { registerRdfXmlLocalEntities } from "../ontology/rdfXmlLocalEntities.js";
+import { createRdfXmlSaxParser } from "../ontology/rdfXmlLocalEntities.js";
 import {
   DATED_ONTOLOGY_VERSION_PATTERN as DATED_VERSION,
   ontologyPublicationBaseIri,
@@ -19,7 +18,6 @@ const IMPORT_IRI = `${OWL_NAMESPACE}imports`;
 
 /** Locate target attribute values in the admitted XML without serializing it. */
 function replaceImportAttributes(source, base, replacementFor) {
-  const parser = new SaxesParser({ xmlns: true });
   const rdfIris = new RdfXmlParser({ validateUri: true });
   const resolveIri = (value, baseIRI) =>
     rdfIris.valueToUri(value, { baseIRI }).value;
@@ -27,11 +25,12 @@ function replaceImportAttributes(source, base, replacementFor) {
   const elements = [{ base, literal: false, importProperty: false }];
   const spans = [];
   const reifiedImports = new Map();
-  registerRdfXmlLocalEntities(parser);
-  parser.on("opentagstart", () => attributes.clear());
-  parser.on("attribute", ({ name }) =>
-    attributes.set(name, parser.position - 1),
-  );
+  const parser = createRdfXmlSaxParser({
+    opentagstart: () => attributes.clear(),
+    attribute: ({ name }) => attributes.set(name, parser.position - 1),
+    opentag: visitElement,
+    closetag: () => elements.pop(),
+  });
   const quotedValue = (attribute) => {
     const end = attributes.get(attribute.name);
     const quote = source[end];
@@ -41,7 +40,7 @@ function replaceImportAttributes(source, base, replacementFor) {
     const start = opening + 1;
     return { start, end, quote };
   };
-  parser.on("opentag", ({ uri, local, attributes: resolved }) => {
+  function visitElement({ uri, local, attributes: resolved }) {
     const parent = elements.at(-1);
     if (parent.literal) {
       elements.push(parent);
@@ -89,8 +88,7 @@ function replaceImportAttributes(source, base, replacementFor) {
         .replaceAll("&", "&amp;")
         .replaceAll(quote, quote === '"' ? "&quot;" : "&apos;"),
     });
-  });
-  parser.on("closetag", () => elements.pop());
+  }
   parser.write(source).close();
   const parts = [];
   let endOfPrevious = 0;
@@ -137,6 +135,10 @@ async function createUnstableAlias(
     if (targets.has(iri)) return targets.get(iri);
     const path = ontologyPublicationPath(iri);
     if (path === undefined) return undefined;
+    if (/[?#]/u.test(iri))
+      throw new Error(
+        `${outputPath}: a decorated internal import requires an exact target: ${iri}`,
+      );
     if (!knownImports.has(iri))
       throw new Error(
         `RDF/XML readers disagree on the ontology import ${iri}.`,

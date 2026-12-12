@@ -18,8 +18,24 @@ function characterReference(reference) {
   return value;
 }
 
-/** Register scalar local entity values in the namespace-aware XML reader. */
-export function registerRdfXmlLocalEntities(parser) {
+/** Use namespace events to distinguish entity replacement in attributes and text. */
+export function createRdfXmlSaxParser({
+  opentagstart,
+  opentag,
+  ...events
+} = {}) {
+  const parser = new SaxesParser({ xmlns: true });
+  let readingAttributes = false;
+  for (const [event, callback] of Object.entries(events))
+    parser.on(event, callback);
+  parser.on("opentagstart", (tag) => {
+    readingAttributes = true;
+    opentagstart?.(tag);
+  });
+  parser.on("opentag", (tag) => {
+    readingAttributes = false;
+    opentag?.(tag);
+  });
   const tokens =
     /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!ENTITY\s+(%\s+)?([^\s<>"']+)\s+(["'])([\s\S]*?)\3\s*>|"[^"]*"|'[^']*'/gu;
   parser.on("doctype", (doctype) => {
@@ -44,9 +60,10 @@ export function registerRdfXmlLocalEntities(parser) {
             throw new Error(
               "RDF/XML uses a local XML entity requiring additional expansion.",
             );
-          return value;
+          return readingAttributes ? value.replace(/[\t\n\r]/gu, " ") : value;
         },
       });
     }
   });
+  return parser;
 }

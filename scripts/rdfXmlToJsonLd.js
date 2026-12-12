@@ -7,9 +7,8 @@ import SerializerJsonLd from "@rdfjs/serializer-jsonld-ext";
 import SerializerNTriples from "@rdfjs/serializer-ntriples";
 import jsonld from "jsonld";
 import rdfCanonize from "rdf-canonize";
-import { SaxesParser } from "@rubensworks/saxes";
 import { RdfXmlParser } from "rdfxml-streaming-parser";
-import { registerRdfXmlLocalEntities } from "./ontology/rdfXmlLocalEntities.js";
+import { createRdfXmlSaxParser } from "./ontology/rdfXmlLocalEntities.js";
 
 const XML_NAMESPACE = "http://www.w3.org/XML/1998/namespace";
 
@@ -122,14 +121,21 @@ async function verifySemanticEquivalence(sourceQuads, jsonLdDocument) {
 }
 
 function readDocumentBaseIri(sourceText, sourceName, fallbackBaseIRI) {
-  const parser = new SaxesParser({ xmlns: true });
-  registerRdfXmlLocalEntities(parser);
   const stopAfterDocumentElement = new Error("document element inspected");
   let baseIRI;
   let documentElementFound = false;
   let inspectionError;
 
-  parser.on("opentag", (element) => {
+  const parser = createRdfXmlSaxParser({
+    opentag: inspectRoot,
+    error(error) {
+      inspectionError = new Error(
+        `Unable to inspect RDF/XML document "${sourceName}": ${error.message}`,
+        { cause: error },
+      );
+    },
+  });
+  function inspectRoot(element) {
     documentElementFound = true;
 
     const xmlBase = Object.values(element.attributes).find(
@@ -159,14 +165,7 @@ function readDocumentBaseIri(sourceText, sourceName, fallbackBaseIRI) {
     }
 
     throw stopAfterDocumentElement;
-  });
-
-  parser.on("error", (error) => {
-    inspectionError = new Error(
-      `Unable to inspect RDF/XML document "${sourceName}": ${error.message}`,
-      { cause: error },
-    );
-  });
+  }
 
   try {
     parser.write(sourceText).close();
@@ -197,22 +196,24 @@ function escapeXmlText(value) {
   return value
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;");
+    .replaceAll(">", "&gt;")
+    .replaceAll("\r", "&#xD;");
 }
 
 class RdfXmlParserWithLocalEntities extends RdfXmlParser {
-  #xml = new SaxesParser({ xmlns: true });
+  #xml;
   #literalScopes = [];
 
   constructor(options) {
     super(options);
     // Use the namespace reader's decoded values for the package's RDF mapping
     // hooks. This avoids passing entity values back through a declaration.
-    registerRdfXmlLocalEntities(this.#xml);
-    this.#xml.on("opentag", this.onTag.bind(this));
-    this.#xml.on("closetag", this.onCloseTag.bind(this));
-    this.#xml.on("text", this.onText.bind(this));
-    this.#xml.on("cdata", this.onText.bind(this));
+    this.#xml = createRdfXmlSaxParser({
+      opentag: this.onTag.bind(this),
+      closetag: this.onCloseTag.bind(this),
+      text: this.onText.bind(this),
+      cdata: this.onText.bind(this),
+    });
   }
 
   readDocument(text) {
@@ -239,7 +240,10 @@ class RdfXmlParserWithLocalEntities extends RdfXmlParser {
         name,
         {
           ...attribute,
-          value: escapeXmlText(attribute.value).replaceAll('"', "&quot;"),
+          value: escapeXmlText(attribute.value)
+            .replaceAll('"', "&quot;")
+            .replaceAll("\t", "&#x9;")
+            .replaceAll("\n", "&#xA;"),
         },
       ]),
     );

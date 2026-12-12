@@ -15,7 +15,7 @@ import { OntologyQueryCatalogSchema } from "universal-ontology-query/schemas";
 import { renderOntologyAssetsWithWorkers } from "./ontologyAssetWorkerPool.js";
 import {
   ontologyPublicationBaseIri,
-  ontologyPublicationPath,
+  ontologyPublicationFilePath,
   publishedOntologyIri,
   DATED_ONTOLOGY_VERSION_PATTERN as STABLE_RELEASE_NAME_PATTERN,
 } from "./ontologyPublication.js";
@@ -255,7 +255,7 @@ export async function createOntologyQueryArtifacts({
     inputs
       .filter(
         ({ outputPath, sourceArtifactUrl }) =>
-          ontologyPublicationPath(sourceArtifactUrl) === outputPath,
+          ontologyPublicationFilePath(sourceArtifactUrl) === outputPath,
       )
       .map((input) => [input.outputPath, input]),
   );
@@ -308,14 +308,7 @@ export async function createOntologyQueryArtifacts({
           ? capturedByPath.get(resolve(path))
           : (inputs.find(
               ({ sourceArtifactUrl }) => sourceArtifactUrl === importIri,
-            ) ??
-            // A filename route can normalize encoding, while a query or
-            // fragment requires an exact catalog or URL binding.
-            capturedByRoute.get(
-              /[?#]/u.test(importIri)
-                ? undefined
-                : ontologyPublicationPath(importIri),
-            ));
+            ) ?? capturedByRoute.get(ontologyPublicationFilePath(importIri)));
         if (target) {
           resolved.push({ importIri, snapshotId: target.snapshotId });
         } else {
