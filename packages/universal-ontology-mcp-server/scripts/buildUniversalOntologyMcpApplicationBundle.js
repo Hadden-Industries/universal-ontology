@@ -28,7 +28,7 @@ const PUBLIC_PACKAGE_NOTICES_PATH = join(
   "THIRD_PARTY_NOTICES.md",
 );
 const APPLICATION_ENTRY_POINT_RELATIVE_PATH =
-  "packages/universal-ontology-mcp-server/scripts/runUniversalOntologyMcpStdioServer.js";
+  "packages/universal-ontology-mcp-server/scripts/runPackagedUniversalOntologyMcpStdioServer.js";
 const APPLICATION_ENTRY_POINT_PATH = join(
   REPOSITORY_ROOT_PATH,
   ...APPLICATION_ENTRY_POINT_RELATIVE_PATH.split("/"),
