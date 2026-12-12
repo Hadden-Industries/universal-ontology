@@ -11,6 +11,9 @@ UOA = Namespace("https://haddenindustries.com/ontology/policy/activation/")
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 POLICY_DIRECTORY = REPOSITORY_ROOT / "policy"
+GENERATED_DOCUMENT_PATH = (
+    REPOSITORY_ROOT / "docs" / "policy" / "Editing-Policy.generated.md"
+)
 
 # Policy files that carry editing rules and human clauses. Context and metadata
 # shapes are contracts about the runner and the policy graph, not editing rules,

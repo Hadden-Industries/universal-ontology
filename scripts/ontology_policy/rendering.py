@@ -15,12 +15,9 @@ from rdflib.collection import Collection
 from rdflib.namespace import DCTERMS
 
 from .documentation_extract import documentation_order, english_text
-from .namespaces import REPOSITORY_ROOT, UOP
+from .namespaces import GENERATED_DOCUMENT_PATH as GENERATED_DOCUMENT_PATH
+from .namespaces import UOP
 from .policy import Policy
-
-GENERATED_DOCUMENT_PATH = (
-    REPOSITORY_ROOT / "docs" / "policy" / "Editing-Policy.generated.md"
-)
 
 _PREFIXES = {
     "http://purl.org/dc/terms/": "dcterms",

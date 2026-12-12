@@ -9,8 +9,9 @@ from __future__ import annotations
 from ontology_run_purpose import RunPurpose
 from rdflib import OWL, RDF, Graph, Literal, URIRef
 
+from .changes import ChangeKind, classify_changes
 from .namespaces import UOC, UOP
-from .snapshots import ModuleSource
+from .snapshots import ModuleSource, owned_subjects
 
 ENTITY_KINDS = (
     OWL.Class,
@@ -40,36 +41,6 @@ def reject_context_impersonation(source: ModuleSource) -> None:
                     f"{source.locator}: authored data uses a reserved policy namespace ({term}); "
                     "context and authority facts are supplied by the runner only."
                 )
-
-
-def owned_subjects(source: ModuleSource):
-    """Owned subjects, the module's own ontology header and its axiom nodes.
-
-    An IRI subject of any triple in this document is owned when it lies in one
-    of the module's reviewed namespaces; the asserted type only selects which
-    rules apply, so dropping a type can never remove a subject from ownership.
-    Axioms are owned when their annotated source is an owned subject; anonymous
-    axioms keep their original blank-node identity.
-    """
-    graph = source.graph
-    module = source.module
-    owned: set = set()
-    for subject in set(graph.subjects()):
-        if isinstance(subject, URIRef) and module.owns(subject):
-            owned.add(subject)
-    for subject in graph.subjects(RDF.type, OWL.Ontology):
-        if isinstance(subject, URIRef) and str(subject).rstrip("/") == str(
-            module.ontology_iri
-        ).rstrip("/"):
-            owned.add(subject)
-    for axiom in graph.subjects(RDF.type, OWL.Axiom):
-        for annotated in graph.objects(axiom, OWL.annotatedSource):
-            if annotated in owned or (
-                isinstance(annotated, URIRef) and module.owns(annotated)
-            ):
-                owned.add(axiom)
-                break
-    return owned
 
 
 def module_version_iri(source: ModuleSource):
@@ -119,8 +90,6 @@ def build_validation_graph(
     comparison exists); change kinds are asserted only where a comparison is
     available, so an absent comparison is visible, never invented.
     """
-    from .changes import ChangeKind, classify_changes
-
     comparisons = comparisons or {}
     if not sources:
         raise ContextError(

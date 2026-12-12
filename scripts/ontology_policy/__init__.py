@@ -10,7 +10,6 @@ from ontology_run_purpose import RunPurpose
 
 from .modules import OwnedModule, load_owned_modules
 from .snapshots import ModuleSource, read_module_source
-from .validation import ValidationOutcome, validate_sources
 
 __all__ = [
     "ModuleSource",
@@ -21,3 +20,16 @@ __all__ = [
     "read_module_source",
     "validate_sources",
 ]
+
+
+def __getattr__(name: str):
+    """Load the public validation API only when a consumer requests it.
+
+    Registry consumers need RDF ownership facts without initializing the SHACL
+    engine or report stack. Existing validation imports retain their public API.
+    """
+    if name in {"ValidationOutcome", "validate_sources"}:
+        from . import validation
+
+        return getattr(validation, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

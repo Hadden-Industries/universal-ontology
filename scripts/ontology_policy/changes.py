@@ -15,8 +15,7 @@ from enum import Enum
 from rdflib import OWL, BNode, Graph, URIRef
 from rdflib.compare import isomorphic
 
-from .context import owned_subjects
-from .snapshots import ModuleSource
+from .snapshots import ModuleSource, owned_subjects
 
 
 class ChangeKind(Enum):

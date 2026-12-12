@@ -4,9 +4,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
-from rdflib import URIRef
+from rdflib import OWL, BNode, URIRef
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPOSITORY_ROOT / "scripts"))
@@ -56,6 +57,42 @@ ex:p a owl:ObjectProperty ; rdfs:range ex:A .
 
 
 class ClosureClassificationTest(unittest.TestCase):
+    def test_context_and_classifier_share_header_subject_and_axiom_ownership(self):
+        from ontology_policy.context import build_validation_graph
+        from ontology_policy.namespaces import UOC
+        from ontology_run_purpose import RunPurpose
+
+        header = URIRef("https://example.org/separate-header")
+        module = replace(FIXTURE_MODULE, ontology_iri=header)
+        turtle = """
+@prefix ex: <https://example.org/fixtures/entity/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+<https://example.org/separate-header> a owl:Ontology .
+ex:A rdfs:label "owned without a type" .
+<https://foreign.example/Class> a owl:Class .
+_:owned a owl:Axiom ; owl:annotatedSource ex:A .
+_:foreign a owl:Axiom ; owl:annotatedSource <https://foreign.example/Class> .
+"""
+        source = parse_module_bytes(module, "ownership.ttl", turtle.encode(), "turtle")
+        owned_axiom = next(source.graph.subjects(OWL.annotatedSource, URIRef(EX + "A")))
+        self.assertIsInstance(owned_axiom, BNode)
+        _, context = build_validation_graph([source], RunPurpose.DRAFT)
+        self.assertEqual(
+            set(context.subjects(UOC.ownedBy, module.iri)),
+            {header, URIRef(EX + "A"), owned_axiom},
+        )
+        previous = parse_module_bytes(
+            module,
+            "previous.ttl",
+            turtle.replace("_:owned", "_:renamed").encode(),
+            "turtle",
+        )
+        self.assertEqual(
+            classify_changes(source, previous),
+            {header: ChangeKind.UNCHANGED, URIRef(EX + "A"): ChangeKind.UNCHANGED},
+        )
+
     def test_serialisation_prefix_order_and_blank_node_labels_do_not_count(self):
         reordered = """
 ex:p a owl:ObjectProperty ; rdfs:range ex:A .

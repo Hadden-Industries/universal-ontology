@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import rdflib
-from rdflib import Graph
+from rdflib import OWL, RDF, Graph, URIRef
 
 from .modules import OwnedModule
 
@@ -45,6 +45,36 @@ class ModuleSource:
     @property
     def digest(self) -> str:
         return "sha256:" + hashlib.sha256(self.raw).hexdigest()
+
+
+def owned_subjects(source: ModuleSource):
+    """Owned subjects, the module's own ontology header and its axiom nodes.
+
+    An IRI subject of any triple in this document is owned when it lies in one
+    of the module's reviewed namespaces; the asserted type only selects which
+    rules apply, so dropping a type can never remove a subject from ownership.
+    Axioms are owned when their annotated source is an owned subject; anonymous
+    axioms keep their original blank-node identity.
+    """
+    graph = source.graph
+    module = source.module
+    owned: set = set()
+    for subject in set(graph.subjects()):
+        if isinstance(subject, URIRef) and module.owns(subject):
+            owned.add(subject)
+    for subject in graph.subjects(RDF.type, OWL.Ontology):
+        if isinstance(subject, URIRef) and str(subject).rstrip("/") == str(
+            module.ontology_iri
+        ).rstrip("/"):
+            owned.add(subject)
+    for axiom in graph.subjects(RDF.type, OWL.Axiom):
+        for annotated in graph.objects(axiom, OWL.annotatedSource):
+            if annotated in owned or (
+                isinstance(annotated, URIRef) and module.owns(annotated)
+            ):
+                owned.add(axiom)
+                break
+    return owned
 
 
 @contextmanager

@@ -15,9 +15,8 @@ import pyshacl
 import rdflib
 from rdflib import SH, BNode, Graph, Literal
 
-from .namespaces import REPOSITORY_ROOT
+from .namespaces import GENERATED_DOCUMENT_PATH, REPOSITORY_ROOT
 from .policy import Policy
-from .rendering import GENERATED_DOCUMENT_PATH
 
 _SEVERITY_NAMES = {SH.Violation: "Violation", SH.Warning: "Warning", SH.Info: "Info"}
 
