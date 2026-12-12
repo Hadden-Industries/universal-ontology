@@ -20,6 +20,26 @@ const bound = {
 };
 const mode = z.enum(["compatible", "preserve"]);
 const budget = z.number().int().min(1024).max(131072).default(32768);
+const serializedByteLength = (value) =>
+  Buffer.byteLength(JSON.stringify(value));
+
+/** Fit a display title at code-point boundaries within the reserved byte budget. */
+function fitDisplayTitle(title, maximumSerializedBytes) {
+  if (serializedByteLength(title) <= maximumSerializedBytes) return title;
+  const points = Array.from(title);
+  let low = 0;
+  let high = points.length - 1;
+  let fitted = "…";
+  while (low <= high) {
+    const retained = Math.floor((low + high) / 2);
+    const candidate = `${points.slice(0, retained).join("")}…`;
+    if (serializedByteLength(candidate) <= maximumSerializedBytes) {
+      fitted = candidate;
+      low = retained + 1;
+    } else high = retained - 1;
+  }
+  return fitted;
+}
 
 /** Register the agent-facing document operations against an operator workspace.
  * Path authority stays at the filesystem adapter. Responses carry the handle
@@ -58,7 +78,7 @@ export function registerOntologyDocumentTools(server, workspace, lifecycle) {
             structuredContent: result,
           };
           const maximumResultBytes = input.maximumResultBytes ?? 32768;
-          let replyByteLength = Buffer.byteLength(JSON.stringify(reply));
+          let replyByteLength = serializedByteLength(reply);
           if (
             name === "list_ontologies" &&
             replyByteLength > maximumResultBytes
@@ -72,7 +92,30 @@ export function registerOntologyDocumentTools(server, workspace, lifecycle) {
                 })),
               },
             )}`;
-            replyByteLength = Buffer.byteLength(JSON.stringify(reply));
+            replyByteLength = serializedByteLength(reply);
+            if (replyByteLength > maximumResultBytes) {
+              const ontologies = result.ontologies.map((view) => ({ ...view }));
+              reply.structuredContent = { ...result, ontologies };
+              const minimumTitleBytes = serializedByteLength("…");
+              for (const view of ontologies) {
+                if (replyByteLength <= maximumResultBytes) break;
+                const precedingTitleBytes = serializedByteLength(view.title);
+                if (precedingTitleBytes <= minimumTitleBytes) continue;
+                view.title = fitDisplayTitle(
+                  view.title,
+                  Math.max(
+                    minimumTitleBytes,
+                    precedingTitleBytes -
+                      (replyByteLength - maximumResultBytes),
+                  ),
+                );
+                // Compact text contains handles only, so a title occurs once
+                // in structured content. The complete reply is rechecked below.
+                replyByteLength +=
+                  serializedByteLength(view.title) - precedingTitleBytes;
+              }
+              replyByteLength = serializedByteLength(reply);
+            }
           }
           if (replyByteLength > maximumResultBytes)
             return fail(
