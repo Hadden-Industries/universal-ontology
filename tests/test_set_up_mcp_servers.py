@@ -1501,6 +1501,261 @@ class TransactionalHostConfigurationPublicationTests(unittest.TestCase):
                 "second-original\n",
             )
 
+    def test_staged_cleanup_denial_preserves_commit_and_unchanged_retry(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            unchanged = root / "unchanged"
+            changed = root / "changed"
+            unchanged.write_bytes(b"unchanged")
+            changed.write_bytes(b"old")
+            staged_unchanged = root / "unchanged.tmp"
+            staged_changed = root / "changed.tmp"
+            staged_unchanged.write_bytes(b"unchanged")
+            staged_changed.write_bytes(b"new")
+            real_unlink = Path.unlink
+            cleanup_attempts = []
+
+            def deny_first_staged_cleanup(path, *, missing_ok=False):
+                cleanup_attempts.append(path)
+                if path == staged_unchanged:
+                    raise PermissionError("simulated staged cleanup denial")
+                return real_unlink(path, missing_ok=missing_ok)
+
+            standard_error = io.StringIO()
+            with (
+                mock.patch.object(
+                    Path, "unlink", autospec=True, side_effect=deny_first_staged_cleanup
+                ),
+                contextlib.redirect_stderr(standard_error),
+            ):
+                result = set_up_mcp_servers._activate_staged_file_replacements(
+                    root, [(unchanged, staged_unchanged), (changed, staged_changed)]
+                )
+
+            self.assertEqual(result, [unchanged, changed])
+            self.assertEqual(changed.read_bytes(), b"new")
+            self.assertEqual(unchanged.read_bytes(), b"unchanged")
+            self.assertIn(staged_changed, cleanup_attempts)
+            self.assertTrue(
+                any(path.name.endswith(".backup") for path in cleanup_attempts)
+            )
+            self.assertIn(str(staged_unchanged), standard_error.getvalue())
+            self.assertIn("Warning", standard_error.getvalue())
+            self.assertEqual(list(root.glob("*.backup")), [])
+
+            staged_changed.write_bytes(b"new")
+            with mock.patch.object(set_up_mcp_servers.os, "replace") as replace:
+                set_up_mcp_servers._activate_staged_file_replacements(
+                    root, [(unchanged, staged_unchanged), (changed, staged_changed)]
+                )
+            replace.assert_not_called()
+
+    def test_primary_failure_survives_staged_cleanup_denial(self):
+        for primary_error in (OSError("preparation failed"), KeyboardInterrupt()):
+            with self.subTest(primary_error=type(primary_error).__name__):
+                with tempfile.TemporaryDirectory() as scratch:
+                    root = Path(scratch)
+                    destination = root / "destination"
+                    destination.write_bytes(b"original")
+                    staged_paths = [root / "first.tmp", root / "second.tmp"]
+                    for path in staged_paths:
+                        path.write_bytes(b"replacement")
+                    real_unlink = Path.unlink
+                    attempted = []
+
+                    def deny_first_cleanup(path, *, missing_ok=False):
+                        attempted.append(path)
+                        if path == staged_paths[0]:
+                            raise PermissionError("secondary cleanup denial")
+                        return real_unlink(path, missing_ok=missing_ok)
+
+                    standard_error = io.StringIO()
+                    with (
+                        mock.patch.object(
+                            set_up_mcp_servers,
+                            "_files_have_identical_bytes",
+                            side_effect=primary_error,
+                        ),
+                        mock.patch.object(
+                            Path,
+                            "unlink",
+                            autospec=True,
+                            side_effect=deny_first_cleanup,
+                        ),
+                        contextlib.redirect_stderr(standard_error),
+                    ):
+                        expected_error = (
+                            set_up_mcp_servers.SetupError
+                            if isinstance(primary_error, Exception)
+                            else KeyboardInterrupt
+                        )
+                        with self.assertRaises(expected_error) as raised:
+                            set_up_mcp_servers._activate_staged_file_replacements(
+                                root,
+                                [
+                                    (destination, staged_paths[0]),
+                                    (root / "second", staged_paths[1]),
+                                ],
+                            )
+                    if isinstance(primary_error, Exception):
+                        self.assertIs(raised.exception.__cause__, primary_error)
+                    else:
+                        self.assertIs(raised.exception, primary_error)
+                    self.assertIn(staged_paths[1], attempted)
+                    self.assertIn(str(staged_paths[0]), standard_error.getvalue())
+                    self.assertEqual(destination.read_bytes(), b"original")
+                    self.assertFalse((root / "second").exists())
+
+    def test_record_preparation_failure_cleans_the_already_staged_program(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            program_source = root / "program-source"
+            program_source.write_bytes(b"program")
+            record_source = root / "missing-record"
+            installation = set_up_mcp_servers.StagedMcpServerInstallation(
+                staged_program_path=program_source,
+                installed_program_path=root / "program",
+                staged_installation_record_path=record_source,
+                installed_installation_record_path=root / "record",
+            )
+            with self.assertRaisesRegex(
+                set_up_mcp_servers.SetupError, "Could not stage"
+            ):
+                set_up_mcp_servers.activate_staged_mcp_server_installations_and_host_configurations(
+                    root, [installation], []
+                )
+            self.assertEqual(list(root.iterdir()), [program_source])
+
+    def test_interruption_after_native_replacement_preserves_displaced_recovery(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            destination = root / "host.json"
+            staged = root / "staged.tmp"
+            destination.write_bytes(b"original user document")
+            staged.write_bytes(b"replacement")
+            interrupt = KeyboardInterrupt()
+            native_replace = (
+                set_up_mcp_servers._replace_existing_file_and_retain_displaced_file
+            )
+
+            def replace_then_interrupt(*arguments):
+                native_replace(*arguments)
+                raise interrupt
+
+            with mock.patch.object(
+                set_up_mcp_servers,
+                "_replace_existing_file_and_retain_displaced_file",
+                side_effect=replace_then_interrupt,
+            ):
+                with self.assertRaises(KeyboardInterrupt) as raised:
+                    set_up_mcp_servers._activate_staged_file_replacements(
+                        root,
+                        [(destination, staged)],
+                        expected_destination_bytes_by_path={
+                            destination: b"original user document"
+                        },
+                    )
+            self.assertIs(raised.exception, interrupt)
+            recovery_paths = list(root.glob("*.activation.backup"))
+            self.assertEqual(len(recovery_paths), 1)
+            self.assertEqual(recovery_paths[0].read_bytes(), b"original user document")
+            self.assertEqual(destination.read_bytes(), b"replacement")
+            self.assertIn(str(recovery_paths[0]), " ".join(interrupt.__notes__))
+            self.assertIn(str(destination), " ".join(interrupt.__notes__))
+
+    def test_activation_rollback_and_cleanup_faults_retain_all_diagnostics_and_recovery(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            first = root / "first"
+            second = root / "second"
+            first.write_bytes(b"first original")
+            second.write_bytes(b"second original")
+            first.chmod(0o700)
+            original_permissions = stat.S_IMODE(first.stat().st_mode)
+            staged_first = root / "first.tmp"
+            staged_second = root / "second.tmp"
+            staged_first.write_bytes(b"first new")
+            staged_second.write_bytes(b"second new")
+            primary_error = PermissionError("activation denied")
+            real_replace = os.replace
+            real_unlink = Path.unlink
+
+            def deny_activation_and_rollback(source, destination):
+                if Path(source) == staged_second:
+                    raise primary_error
+                if Path(source).name.endswith(".backup") and Path(destination) == first:
+                    raise PermissionError("rollback denied")
+                return real_replace(source, destination)
+
+            def deny_staged_cleanup(path, *, missing_ok=False):
+                if path == staged_second:
+                    raise PermissionError("cleanup denied")
+                return real_unlink(path, missing_ok=missing_ok)
+
+            standard_error = io.StringIO()
+            with (
+                mock.patch.object(
+                    set_up_mcp_servers.os,
+                    "replace",
+                    side_effect=deny_activation_and_rollback,
+                ),
+                mock.patch.object(
+                    Path, "unlink", autospec=True, side_effect=deny_staged_cleanup
+                ),
+                contextlib.redirect_stderr(standard_error),
+            ):
+                with self.assertRaises(set_up_mcp_servers.SetupError) as raised:
+                    set_up_mcp_servers._activate_staged_file_replacements(
+                        root, [(first, staged_first), (second, staged_second)]
+                    )
+            self.assertIs(raised.exception.__cause__, primary_error)
+            self.assertIn("rollback denied", str(raised.exception))
+            self.assertIn("cleanup denied", standard_error.getvalue())
+            recovery_paths = list(root.glob("*.activation.backup"))
+            self.assertEqual(len(recovery_paths), 1)
+            self.assertEqual(recovery_paths[0].read_bytes(), b"first original")
+            self.assertEqual(
+                stat.S_IMODE(recovery_paths[0].stat().st_mode), original_permissions
+            )
+            self.assertIn(str(recovery_paths[0]), str(raised.exception))
+            self.assertEqual(first.read_bytes(), b"first new")
+            self.assertEqual(second.read_bytes(), b"second original")
+
+    def test_staging_failure_keeps_primary_error_when_partial_file_cleanup_is_denied(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            primary_error = OSError("synchronization failed")
+            denied_paths = []
+
+            def deny_cleanup(path, *, missing_ok=False):
+                self.assertEqual(path.parent, root)
+                denied_paths.append(path)
+                raise PermissionError("partial file retained")
+
+            standard_error = io.StringIO()
+            with (
+                mock.patch.object(set_up_mcp_servers, "is_ignored", return_value=True),
+                mock.patch.object(
+                    set_up_mcp_servers.os, "fsync", side_effect=primary_error
+                ),
+                mock.patch.object(
+                    Path, "unlink", autospec=True, side_effect=deny_cleanup
+                ),
+                contextlib.redirect_stderr(standard_error),
+            ):
+                with self.assertRaises(OSError) as raised:
+                    set_up_mcp_servers._stage_repository_configuration_document(
+                        root, root / "host.json", "rendered document"
+                    )
+            self.assertIs(raised.exception, primary_error)
+            self.assertEqual(len(denied_paths), 1)
+            self.assertTrue(denied_paths[0].exists())
+            self.assertIn(str(denied_paths[0]), standard_error.getvalue())
+
     def test_superseded_backup_cleanup_denial_is_nonfatal_and_reported(
         self,
     ):

@@ -1425,6 +1425,24 @@ def _require_repository_transaction_artifact_is_git_ignored(
         )
 
 
+def _remove_inactive_transaction_files(paths: Iterable[Path], *, kind: str) -> None:
+    """Attempt every exact owned path; report OS denials without masking outcome.
+
+    Callers exclude unique recovery copies. Process interruptions still propagate;
+    an ordinary cleanup refusal is a local obligation rather than activation failure.
+    """
+    for path in paths:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as cleanup_error:
+            print(
+                f"Warning: retained {kind} file because the operating system "
+                f"denied cleanup: {path} ({cleanup_error}). "
+                "Retry removal of this inactive path when it is no longer in use.",
+                file=sys.stderr,
+            )
+
+
 def _stage_repository_configuration_document(
     repository_root: Path,
     path: Path,
@@ -1459,7 +1477,9 @@ def _stage_repository_configuration_document(
         return temporary_path
     except BaseException:
         if temporary_path is not None:
-            temporary_path.unlink(missing_ok=True)
+            _remove_inactive_transaction_files(
+                [temporary_path], kind="staged temporary"
+            )
 
         raise
 
@@ -1504,7 +1524,7 @@ def _create_activation_backup_copy(
         return backup_path
     except BaseException:
         if backup_path is not None:
-            backup_path.unlink(missing_ok=True)
+            _remove_inactive_transaction_files([backup_path], kind="unused backup")
 
         raise
 
@@ -1547,7 +1567,9 @@ def _create_empty_activation_displaced_file_path(
         return displaced_file_path
     except BaseException:
         if displaced_file_path is not None:
-            displaced_file_path.unlink(missing_ok=True)
+            _remove_inactive_transaction_files(
+                [displaced_file_path], kind="unused backup"
+            )
 
         raise
 
@@ -1710,7 +1732,9 @@ def _stage_file_for_atomic_replacement(source_path: Path, destination: Path) -> 
         return temporary_path
     except BaseException:
         if temporary_path is not None:
-            temporary_path.unlink(missing_ok=True)
+            _remove_inactive_transaction_files(
+                [temporary_path], kind="staged temporary"
+            )
 
         raise
 
@@ -1790,7 +1814,11 @@ def _activate_staged_file_replacements(
     expected_destination_bytes_by_path: dict[Path, bytes | None] | None = None,
     sensitive_configuration_destination_paths: Iterable[Path] = (),
 ) -> list[Path]:
-    """Replace live paths continuously as one rollback-capable transaction."""
+    """Commit all replacements or guard rollback, then attempt inactive cleanup.
+
+    Successful replacement and displaced-state checks form the commit point.
+    Ordinary cleanup faults thereafter cannot change the installation result.
+    """
     replacement_list = list(replacements)
     guarded_destination_bytes_by_path = dict(expected_destination_bytes_by_path or {})
     sensitive_host_configuration_destination_path_set = set(
@@ -1807,9 +1835,10 @@ def _activate_staged_file_replacements(
     activated_file_replacements: list[ActivatedFileReplacement] = []
     replacement_destination_paths: list[Path] = []
     preserved_recovery_backup_paths: set[Path] = set()
-    retained_superseded_backups: list[tuple[Path, OSError]] = []
     rollback_conflict_destination_paths: list[Path] = []
     normalized_destination_path_keys: set[str] = set()
+    pending_activation: tuple[Path, Path | None] | None = None
+    activation_committed = False
 
     try:
         for destination, temporary_path in replacement_list:
@@ -1940,6 +1969,7 @@ def _activate_staged_file_replacements(
                 ]
 
                 if expected_destination_bytes is None:
+                    pending_activation = (destination, None)
                     try:
                         # A hard link publishes this same-directory regular file
                         # only if the still-absent destination name can be created
@@ -1960,7 +1990,9 @@ def _activate_staged_file_replacements(
                             published_destination_state=(published_destination_state),
                         )
                     )
-                    temporary_path.unlink()
+                    pending_activation = None
+                    # The extra hard link is inactive after publication. Remove
+                    # it after the commit point so denial cannot undo activation.
                     continue
 
                 if backup_path is None:
@@ -1969,6 +2001,7 @@ def _activate_staged_file_replacements(
                         f"path: {destination}."
                     )
 
+                pending_activation = (destination, backup_path)
                 _replace_existing_file_and_retain_displaced_file(
                     destination,
                     temporary_path,
@@ -1981,6 +2014,7 @@ def _activate_staged_file_replacements(
                         published_destination_state=published_destination_state,
                     )
                 )
+                pending_activation = None
 
                 # Unlike a pre-operation copy, this path contains the exact file
                 # displaced by the native replacement. A mismatch therefore
@@ -2001,6 +2035,7 @@ def _activate_staged_file_replacements(
             # scoped setup lock rather than an external host editor. Their
             # synchronized backup copy supports the wider transaction rollback;
             # replace-over-destination keeps the live path continuously present.
+            pending_activation = (destination, backup_path)
             os.replace(temporary_path, destination)
             activated_file_replacements.append(
                 ActivatedFileReplacement(
@@ -2009,9 +2044,33 @@ def _activate_staged_file_replacements(
                     published_destination_state=published_destination_state,
                 )
             )
+            pending_activation = None
+
+        activation_committed = True
 
     except BaseException as exc:
         rollback_failures: list[str] = []
+        interruption_detail = ""
+
+        if (
+            not isinstance(exc, Exception)
+            and pending_activation is not None
+            and not any(
+                replacement.destination_path == pending_activation[0]
+                for replacement in activated_file_replacements
+            )
+        ):
+            interrupted_destination, interrupted_backup = pending_activation
+            # An interrupt can land after the kernel operation and before its
+            # Python acknowledgement. Do not guess whether this path committed
+            # or discard its only displaced copy during final cleanup.
+            if interrupted_backup is not None:
+                preserved_recovery_backup_paths.add(interrupted_backup)
+            interruption_detail = (
+                " Activation was interrupted with unknown disposition at: "
+                f"{interrupted_destination}. Inspect the live destination and "
+                "retained recovery paths before retrying."
+            )
 
         for activated_replacement in reversed(activated_file_replacements):
             destination = activated_replacement.destination_path
@@ -2075,11 +2134,19 @@ def _activate_staged_file_replacements(
             else ""
         )
 
-        if (
-            not isinstance(exc, Exception)
-            and not rollback_failures
-            and not rollback_conflict_destination_paths
-        ):
+        if not isinstance(exc, Exception):
+            if (
+                interruption_detail
+                or rollback_detail
+                or rollback_conflict_detail
+                or recovery_detail
+            ):
+                exc.add_note(
+                    interruption_detail
+                    + rollback_detail
+                    + rollback_conflict_detail
+                    + recovery_detail
+                )
             raise
 
         raise SetupError(
@@ -2088,8 +2155,10 @@ def _activate_staged_file_replacements(
         ) from exc
 
     finally:
-        for _destination, temporary_path in replacement_list:
-            temporary_path.unlink(missing_ok=True)
+        _remove_inactive_transaction_files(
+            (temporary_path for _destination, temporary_path in replacement_list),
+            kind="staged temporary",
+        )
 
         for (
             _destination,
@@ -2101,26 +2170,11 @@ def _activate_staged_file_replacements(
                 backup_path is not None
                 and backup_path not in preserved_recovery_backup_paths
             ):
-                try:
-                    backup_path.unlink(missing_ok=True)
-                except OSError as cleanup_error:
-                    # Activation has already committed. A scanner, backup agent,
-                    # or other process can transiently retain the inactive copy;
-                    # deferred cleanup must not turn that success into failure.
-                    retained_superseded_backups.append((backup_path, cleanup_error))
-
-        if retained_superseded_backups:
-            print(
-                "Warning: retained superseded backup file(s) because the "
-                "operating system denied cleanup. Restart processes that may "
-                "still use them, then delete these inactive paths:",
-                file=sys.stderr,
-            )
-
-            for backup_path, cleanup_error in retained_superseded_backups:
-                print(
-                    f"  {backup_path} ({cleanup_error})",
-                    file=sys.stderr,
+                _remove_inactive_transaction_files(
+                    [backup_path],
+                    kind="superseded backup"
+                    if activation_committed
+                    else "unused backup",
                 )
 
     return replacement_destination_paths
@@ -2147,8 +2201,10 @@ def publish_repository_configuration_documents(
                 )
             )
     except BaseException as exc:
-        for _destination, temporary_path in replacements:
-            temporary_path.unlink(missing_ok=True)
+        _remove_inactive_transaction_files(
+            (temporary_path for _destination, temporary_path in replacements),
+            kind="staged temporary",
+        )
 
         if not isinstance(exc, Exception):
             raise
@@ -2188,24 +2244,21 @@ def activate_staged_mcp_server_installations_and_host_configurations(
                         _stage_file_for_atomic_replacement(source, destination),
                     )
                 )
-            replacements.extend(
-                [
+            # Register each staged path immediately so a later preparation
+            # failure cannot orphan a successfully staged program.
+            for source, destination in (
+                (installation.staged_program_path, installation.installed_program_path),
+                (
+                    installation.staged_installation_record_path,
+                    installation.installed_installation_record_path,
+                ),
+            ):
+                replacements.append(
                     (
-                        installation.installed_program_path,
-                        _stage_file_for_atomic_replacement(
-                            installation.staged_program_path,
-                            installation.installed_program_path,
-                        ),
-                    ),
-                    (
-                        installation.installed_installation_record_path,
-                        _stage_file_for_atomic_replacement(
-                            installation.staged_installation_record_path,
-                            installation.installed_installation_record_path,
-                        ),
-                    ),
-                ]
-            )
+                        destination,
+                        _stage_file_for_atomic_replacement(source, destination),
+                    )
+                )
 
         for document in documents:
             replacements.append(
@@ -2219,8 +2272,10 @@ def activate_staged_mcp_server_installations_and_host_configurations(
                 )
             )
     except BaseException as exc:
-        for _destination, temporary_path in replacements:
-            temporary_path.unlink(missing_ok=True)
+        _remove_inactive_transaction_files(
+            (temporary_path for _destination, temporary_path in replacements),
+            kind="staged temporary",
+        )
 
         if not isinstance(exc, Exception):
             raise
