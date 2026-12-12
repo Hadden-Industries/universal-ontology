@@ -331,6 +331,26 @@ describe("native Git PR check selection", () => {
     expect(plan.requiredJobs).toContain("development");
   });
 
+  test.each([
+    ["src/external/time.rdf", true],
+    ["src/external/time.rdf.url", false],
+  ])(
+    "actual external input %s selects only its Python consumers",
+    (path, python) => {
+      const content = readFileSync(
+        new URL(`../${path}`, import.meta.url),
+        "utf8",
+      );
+      expect(content.length).toBeGreaterThan(0);
+      write(path, content);
+      commit([path]);
+      const plan = corePlan();
+      expect(plan.scopes.python_tests).toBe(python);
+      expect(plan.scopes.python_setup_tests).toBe(python);
+      expect(plan.scopes.website_build).toBe(true);
+    },
+  );
+
   test.each(["delete", "rename", "mixed"])(
     "%s catalog input retains its Python consumers",
     (operation) => {

@@ -64,6 +64,58 @@ test("development completion requires the separately selected Node-backed Python
   expect(consumerJobs(plan, "development")["python-node-tests"]).toBe(true);
 });
 
+test.each(["success", "skipped"])(
+  "both Python families remain mandatory when Python-only completion is %s",
+  (conclusion) => {
+    const { plan } = fixture();
+    plan.scopes.python_tests = true;
+    plan.scopes.python_setup_tests = true;
+    plan.requiredJobs = requiredJobsForScopes(plan.scopes);
+    plan.revision = execFileSync("git", ["rev-parse", "HEAD"], {
+      encoding: "utf8",
+    }).trim();
+    const jobs = consumerJobs(plan, "development");
+    expect(jobs["python-tests"]).toBe(true);
+    expect(jobs["python-node-tests"]).toBe(true);
+    const results = Object.fromEntries(
+      Object.entries(jobs).map(([id, required]) => [
+        id,
+        {
+          result:
+            id === "python-tests"
+              ? conclusion
+              : required
+                ? "success"
+                : "skipped",
+        },
+      ]),
+    );
+    expect(results["python-node-tests"].result).toBe("success");
+    const directory = mkdtempSync(join(tmpdir(), "uo-dual-python-gate-"));
+    try {
+      const result = spawnSync(
+        process.execPath,
+        ["scripts/evaluatePullRequestChecks.js", "--consumer", "development"],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GITHUB_SHA: plan.revision,
+            GITHUB_OUTPUT: join(directory, "output"),
+            PR_CHECK_CANCELLED: "false",
+            PR_CHECK_PLAN: JSON.stringify(plan),
+            PR_CHECK_RESULTS: JSON.stringify(results),
+          },
+        },
+      );
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(conclusion === "success" ? 0 : 1);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  },
+);
+
 test.each([
   ["false", false, []],
   ["false", true, []],

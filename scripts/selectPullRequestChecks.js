@@ -224,6 +224,8 @@ export const CHECK_INPUTS = {
     "src/iso",
     "src/iso-iec",
     "src/external",
+    // URL shortcuts are source-location metadata, not imported RDF targets.
+    ":(exclude,glob)src/external/**/*.url",
     ":(glob)scripts/**/*.py",
     ":(glob)tests/**/*.py",
     "tests/fixtures",
