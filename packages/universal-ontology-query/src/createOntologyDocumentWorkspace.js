@@ -59,6 +59,11 @@ export function createOntologyDocumentWorkspace() {
           capturedBytes: view.capturedBytes,
           interpretation: view.interpretation,
           title: view.title.slice(0, 160),
+          // Report the ontology IRI selected by OwlAPI.
+          ontologyIri:
+            view.ontologyIri && view.ontologyIri.length <= 512
+              ? view.ontologyIri
+              : null,
           versionIri:
             view.versionIri && view.versionIri.length <= 512
               ? view.versionIri

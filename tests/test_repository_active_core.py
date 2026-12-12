@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from rdflib import RDF, RDFS, Graph, Literal, Namespace, URIRef
+from rdflib import RDF, RDFS, XSD, Graph, Literal, Namespace, URIRef
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 LOCATOR = REPOSITORY / "scripts/build/readRepositoryActiveCore.js"
@@ -95,6 +95,106 @@ class ActiveCoreParityTest(unittest.TestCase):
 
     def test_selects_current_core_with_the_policy_authority(self):
         self.assert_same_selection(REPOSITORY)
+
+    def test_typed_registry_text_uses_the_policy_authoritys_literal_normalization(self):
+        cases = (
+            (
+                EXTENDED_MODULE,
+                UOP.workingPath,
+                " extended/universal-extended.owl ",
+                XSD.token,
+                True,
+            ),
+            (
+                EXTENDED_MODULE,
+                UOP.workingPath,
+                "\t extended/universal-extended.owl\r\n",
+                XSD.token,
+                True,
+            ),
+            (
+                CORE_MODULE,
+                UOP.activeArtifactPath,
+                " src/universal/core/20310523 ",
+                XSD.token,
+                True,
+            ),
+            (
+                CORE_MODULE,
+                UOP.activeContentDigest,
+                " sha256:" + "a" * 64 + " ",
+                XSD.token,
+                True,
+            ),
+            (
+                EXTENDED_MODULE,
+                UOP.workingPath,
+                "extended/universal-extended.owl",
+                XSD.normalizedString,
+                True,
+            ),
+            (
+                EXTENDED_MODULE,
+                UOP.workingPath,
+                "\t extended/universal-extended.owl\n",
+                XSD.normalizedString,
+                False,
+            ),
+            (
+                EXTENDED_MODULE,
+                UOP.workingPath,
+                " extended/universal-extended.owl ",
+                XSD.string,
+                False,
+            ),
+            (
+                EXTENDED_MODULE,
+                UOP.workingPath,
+                "\u0085extended/universal-extended.owl\u0085",
+                XSD.token,
+                True,
+            ),
+            (
+                EXTENDED_MODULE,
+                UOP.workingPath,
+                "\u001cextended/universal-extended.owl\u001f",
+                XSD.token,
+                True,
+            ),
+            (
+                EXTENDED_MODULE,
+                UOP.workingPath,
+                "\ufeffextended/universal-extended.owl\ufeff",
+                XSD.token,
+                False,
+            ),
+        )
+        for member, predicate, lexical, datatype, accepted in cases:
+            with (
+                self.subTest(
+                    field=str(predicate), lexical=repr(lexical), datatype=str(datatype)
+                ),
+                tempfile.TemporaryDirectory(
+                    prefix="uo-typed-active-core-"
+                ) as temporary,
+            ):
+                root = Path(temporary)
+                (root / "policy").mkdir()
+                graph = registry_fixture()
+                graph.remove((member, predicate, None))
+                # Construct authored Turtle directly: RDFLib's Literal constructor
+                # already normalizes token text, even with normalize=False.
+                turtle = (
+                    graph.serialize(format="turtle")
+                    + f"\n<{member}> <{predicate}> {json.dumps(lexical, ensure_ascii=False)}^^<{datatype}> .\n"
+                )
+                (root / "policy/activation.ttl").write_text(turtle, encoding="utf-8")
+                if accepted:
+                    self.assert_same_selection(root)
+                else:
+                    with self.assertRaises(PolicyDefinitionError):
+                        load_owned_modules(root / "policy")
+                    self.assertNotEqual(node_locator(root).returncode, 0)
 
     def test_active_coordinates_and_refusals_are_consistent(self):
         with tempfile.TemporaryDirectory(prefix="uo-active-core-parity-") as directory:

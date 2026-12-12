@@ -63,6 +63,7 @@ def direct_readiness_report(digest: str, version: str = "20260913") -> dict:
     return {
         "ontologyQueryArtifactSourceKind": "ontology_document",
         "queryReadiness": {
+            "ontologyIri": "https://haddenindustries.com/ontology/universal/core/",
             "matchedEntityIri": "https://haddenindustries.com/ontology/universal/core/Person",
             "outcome": "success",
             "sourceSha256": digest,
@@ -224,7 +225,16 @@ else:
             self.assertEqual(reads, [maximum + 1])
 
     def test_direct_readiness_requires_exact_digest_and_version_from_same_capture(self):
-        for fault in (None, "digest", "version", "missing digest", "missing version"):
+        for fault in (
+            None,
+            "digest",
+            "version",
+            "missing digest",
+            "missing version",
+            "ontology",
+            "missing ontology",
+            "ontology slash",
+        ):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as scratch:
                 repo = Path(scratch)
                 _path, _raw, digest = seed_active_core(repo, "20260913")
@@ -241,6 +251,14 @@ else:
                     del report["queryReadiness"]["sourceSha256"]
                 elif fault == "missing version":
                     del report["queryReadiness"]["versionIri"]
+                elif fault == "ontology":
+                    report["queryReadiness"]["ontologyIri"] = "urn:other"
+                elif fault == "missing ontology":
+                    del report["queryReadiness"]["ontologyIri"]
+                elif fault == "ontology slash":
+                    report["queryReadiness"]["ontologyIri"] = (
+                        "https://haddenindustries.com/ontology/universal/core"
+                    )
                 with (
                     mock.patch.object(
                         set_up_mcp_servers, "require_command", return_value="node-path"
@@ -261,7 +279,7 @@ else:
                             active_core=source,
                         )
 
-                    if fault is None:
+                    if fault in (None, "ontology slash"):
                         self.assertEqual(invoke(), report)
                     else:
                         with self.assertRaises(set_up_mcp_servers.SetupError):
@@ -3836,6 +3854,7 @@ class UniversalOntologyMcpInstallationTests(unittest.TestCase):
                     {
                         "ontologyQueryArtifactSourceKind": "ontology_document",
                         "queryReadiness": {
+                            "ontologyIri": "https://haddenindustries.com/ontology/universal/core/",
                             "sourceSha256": core_digest,
                             "versionIri": "https://haddenindustries.com/ontology/universal/core/20260912",
                             "matchedEntityIri": (

@@ -3269,8 +3269,23 @@ def verify_staged_universal_ontology_mcp_server_installation(
         ],
     }
     if query_artifact_source_kind == "ontology-document":
+        readiness = (
+            verification.get("queryReadiness")
+            if isinstance(verification, dict)
+            else None
+        )
+        ontology_iri = (
+            readiness.get("ontologyIri") if isinstance(readiness, dict) else None
+        )
+        if not isinstance(ontology_iri, str) or ontology_iri.removesuffix("/") != str(
+            active_core.module.ontology_iri
+        ).removesuffix("/"):
+            raise SetupError(
+                "The staged server's selected ontology IRI does not match the reviewed Core."
+            )
         expected["queryReadiness"].update(
             {
+                "ontologyIri": ontology_iri,
                 "sourceSha256": active_core.digest.removeprefix("sha256:"),
                 "versionIri": str(active_core.module.active_version_iri),
             }

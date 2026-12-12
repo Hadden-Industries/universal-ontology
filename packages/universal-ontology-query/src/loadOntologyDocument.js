@@ -407,6 +407,7 @@ export async function loadOntologyDocument({
       interpretation: projectionPolicies[root.snapshotId].interpretation,
       title: title || authored.ontologyIRI?.value || "Ontology document",
       versionIri: authored.versionIRI?.value ?? null,
+      ontologyIri: authored.ontologyIRI?.value ?? null,
       format,
       lexical,
       capturedBytes: documents.reduce(

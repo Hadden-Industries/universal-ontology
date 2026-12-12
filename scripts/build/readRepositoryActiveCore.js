@@ -53,6 +53,24 @@ export async function readRepositoryActiveCore(repositoryRoot) {
         .map((q) => q.object);
       if (values.length !== 1 || values[0].termType !== termType)
         throw invalid(`expected one ${termType} ${predicate}.`);
+      const datatype = values[0].datatype?.value;
+      if (
+        datatype === "http://www.w3.org/2001/XMLSchema#normalizedString" ||
+        datatype === "http://www.w3.org/2001/XMLSchema#token"
+      ) {
+        const text = values[0].value.replace(/[\t\n\r]/gu, " ");
+        return datatype.endsWith("#token")
+          ? text
+              .replace(
+                // RDFLib uses Python strip (including C0 separators), then
+                // collapses ASCII spaces. JS trim would also remove U+FEFF.
+                // eslint-disable-next-line no-control-regex
+                /^[\p{White_Space}\u001c-\u001f]+|[\p{White_Space}\u001c-\u001f]+$/gu,
+                "",
+              )
+              .replace(/ +/gu, " ")
+          : text;
+      }
       return values[0].value;
     }
     // Keep the registry admission contract aligned with load_owned_modules;

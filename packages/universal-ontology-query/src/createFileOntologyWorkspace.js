@@ -349,6 +349,7 @@ export async function createFileOntologyWorkspace({
             format,
             classCount,
             versionIri,
+            ontologyIri,
             interpretation,
           },
         }) => ({
@@ -358,6 +359,7 @@ export async function createFileOntologyWorkspace({
           format,
           classCount,
           versionIri,
+          ontologyIri,
           interpretation,
         }),
       ),

@@ -168,6 +168,7 @@ async function verifyDirectCoreReadiness(client, captured) {
     matchedEntityIri: entityHandle.iri,
     sourceSha256: captured.sourceSha256,
     versionIri: document.versionIri,
+    ontologyIri: document.ontologyIri,
     outcome: "success",
   };
 }
