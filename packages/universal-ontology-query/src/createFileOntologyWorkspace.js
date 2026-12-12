@@ -1,6 +1,8 @@
 import { platform } from "node:process";
 import { freezeJsonValueDeeply } from "./jsonValueImmutability.js";
 import { randomBytes } from "node:crypto";
+import { addAbortListener } from "node:events";
+import { performance } from "node:perf_hooks";
 import { createWaiterAwareSharedOperation } from "./createWaiterAwareSharedOperation.js";
 import { createOntologyWorkspaceSearch } from "./createOntologyWorkspaceSearch.js";
 import { isAbsolute, relative, resolve, parse, sep } from "node:path";
@@ -27,17 +29,18 @@ function startViewWorker(onStop) {
   const queue = [];
   let id = 0,
     active,
-    stopped;
+    stopped,
+    published = false;
   function settleCaller(call, error, value) {
     if (call.settled) return;
     call.settled = true;
-    call.signal?.removeEventListener("abort", call.cancel);
+    call.abortListener?.[Symbol.dispose]();
     if (error) call.reject(error);
     else call.resolve(value);
   }
   function release(call) {
     clearTimeout(call.timer);
-    call.signal?.removeEventListener("abort", call.cancel);
+    call.abortListener?.[Symbol.dispose]();
   }
   function stop({ urgent = false, errorCode = "QUERY_CANCELLED" } = {}) {
     if (!urgent) worker.ref();
@@ -59,6 +62,14 @@ function startViewWorker(onStop) {
   }
   function pump() {
     if (stopped || active || !queue.length) return;
+    // Worker replies can run before expired timer callbacks after a parent
+    // event-loop stall. Never dispatch work past its admitted monotonic expiry.
+    while (queue.length && queue[0].expiresAt <= performance.now()) {
+      const expired = queue.shift();
+      release(expired);
+      settleCaller(expired, new OntologyQueryError("QUERY_DEADLINE_EXCEEDED"));
+    }
+    if (!queue.length) return;
     active = queue.shift();
     try {
       worker.postMessage({
@@ -71,10 +82,20 @@ function startViewWorker(onStop) {
     }
   }
   worker.on("error", () => {
-    void stop({ urgent: true, errorCode: "UNKNOWN_ONTOLOGY_RELEASE" });
+    void stop({
+      urgent: true,
+      errorCode: published
+        ? "UNKNOWN_ONTOLOGY_RELEASE"
+        : "INTERNAL_QUERY_FAILURE",
+    });
   });
   worker.on("exit", () => {
-    void stop({ urgent: true, errorCode: "UNKNOWN_ONTOLOGY_RELEASE" });
+    void stop({
+      urgent: true,
+      errorCode: published
+        ? "UNKNOWN_ONTOLOGY_RELEASE"
+        : "INTERNAL_QUERY_FAILURE",
+    });
   });
   worker.on("message", (msg) => {
     if (!active || msg.id !== active.id) return;
@@ -90,23 +111,33 @@ function startViewWorker(onStop) {
     );
     pump();
   });
+  function assertAdmission(signal) {
+    if (stopped) throw new OntologyQueryError("UNKNOWN_ONTOLOGY_RELEASE");
+    if (signal?.aborted) throw new OntologyQueryError("QUERY_CANCELLED");
+    if (queue.length + (active ? 1 : 0) >= 8)
+      throw new OntologyQueryError("QUERY_QUEUE_FULL");
+  }
   return {
     stop,
+    publish() {
+      published = true;
+    },
     get busy() {
       return Boolean(active) || queue.length > 0;
     },
     async run(method, input, signal) {
-      if (stopped) throw new OntologyQueryError("UNKNOWN_ONTOLOGY_RELEASE");
-      if (signal?.aborted) throw new OntologyQueryError("QUERY_CANCELLED");
-      if (queue.length + (active ? 1 : 0) >= 8)
-        throw new OntologyQueryError("QUERY_QUEUE_FULL");
+      assertAdmission(signal);
+      // Cloning invokes enumerable getters, which can abort, close the view or
+      // admit nested requests. Validate again before registering this call.
+      const capturedInput = structuredClone(input);
+      assertAdmission(signal);
       return new Promise((resolve, reject) => {
         // Queuing must preserve postMessage's original admission-time snapshot.
         const call = {
           id: ++id,
           method,
-          input: structuredClone(input),
-          signal,
+          input: capturedInput,
+          expiresAt: performance.now() + 15000,
           resolve,
           reject,
           settled: false,
@@ -129,7 +160,7 @@ function startViewWorker(onStop) {
             release(call);
           }
         }, 15000);
-        signal?.addEventListener("abort", call.cancel, { once: true });
+        if (signal) call.abortListener = addAbortListener(signal, call.cancel);
         queue.push(call);
         pump();
       });
@@ -245,6 +276,7 @@ export async function createFileOntologyWorkspace({
         return existing.info;
       }
       views.set(info.ontologyId, { info, worker: candidate, path: actual });
+      candidate.publish();
       candidate = undefined;
       current = info.ontologyId;
       return info;

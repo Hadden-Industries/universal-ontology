@@ -4,6 +4,7 @@ import { copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { performance } from "node:perf_hooks";
 
 const workers = [];
 class BarrierWorker extends NativeWorker {
@@ -221,6 +222,131 @@ test("queued reads retain the arguments admitted before a caller mutates its inp
     expect((await queued).matches).toHaveLength(1);
   } finally {
     worker.release();
+    await workspace.close();
+  }
+});
+
+test("an overdue queued request expires before dispatch even when worker replies precede timers", async () => {
+  const workspace = await createFileOntologyWorkspace({ file: fixture });
+  const worker = workers.at(-1);
+  const clock = jest.spyOn(performance, "now").mockReturnValue(0);
+  try {
+    worker.hold();
+    const started = worker.nextStart();
+    const active = workspace.request("resolve", { name: "record" });
+    await started;
+    const queued = workspace.request("resolve", { name: "record" });
+    const expired = expect(queued).rejects.toMatchObject({
+      errorCode: "QUERY_DEADLINE_EXCEEDED",
+    });
+    clock.mockReturnValue(15001);
+    worker.release();
+    expect((await active).matches).toHaveLength(1);
+    await expired;
+    expect(worker.dispatched).toHaveLength(2);
+    expect(workspace.list().ontologies).toHaveLength(1);
+    expect(
+      (await workspace.request("resolve", { name: "record" })).matches,
+    ).toHaveLength(1);
+  } finally {
+    worker.release();
+    await workspace.close();
+  }
+});
+
+test("argument getters cannot bypass cancellation or the eight-call admission limit", async () => {
+  const workspace = await createFileOntologyWorkspace({ file: fixture });
+  const worker = workers.at(-1);
+  try {
+    const controller = new AbortController();
+    const cancelled = workspace.request(
+      "resolve",
+      {
+        get name() {
+          controller.abort();
+          return "record";
+        },
+      },
+      controller.signal,
+    );
+    await expect(cancelled).rejects.toMatchObject({
+      errorCode: "QUERY_CANCELLED",
+    });
+    worker.hold();
+    const siblings = [];
+    const outer = workspace.request("resolve", {
+      get name() {
+        for (let index = 0; index < 8; index++)
+          siblings.push(workspace.request("resolve", { name: "record" }));
+        return "record";
+      },
+    });
+    await expect(outer).rejects.toMatchObject({
+      errorCode: "QUERY_QUEUE_FULL",
+    });
+    expect(worker.dispatched).toHaveLength(2);
+    worker.release();
+    expect(
+      (await Promise.all(siblings)).every(
+        (result) => result.matches.length === 1,
+      ),
+    ).toBe(true);
+  } finally {
+    worker.release();
+    await workspace.close();
+  }
+});
+
+test("earlier abort listeners cannot suppress queued cancellation", async () => {
+  const workspace = await createFileOntologyWorkspace({ file: fixture });
+  const worker = workers.at(-1);
+  try {
+    worker.hold();
+    const started = worker.nextStart();
+    const active = workspace.request("resolve", { name: "record" });
+    await started;
+    const controller = new AbortController();
+    controller.signal.addEventListener("abort", (event) =>
+      event.stopImmediatePropagation(),
+    );
+    const queued = workspace.request(
+      "resolve",
+      { name: "record" },
+      controller.signal,
+    );
+    const cancelled = expect(queued).rejects.toMatchObject({
+      errorCode: "QUERY_CANCELLED",
+    });
+    controller.abort();
+    worker.release();
+    await cancelled;
+    expect((await active).matches).toHaveLength(1);
+    expect(worker.dispatched).toHaveLength(2);
+    expect(workspace.list().ontologies).toHaveLength(1);
+  } finally {
+    worker.release();
+    await workspace.close();
+  }
+});
+
+test("a candidate worker crash during open is an internal failure rather than an expired view", async () => {
+  const workspace = await createFileOntologyWorkspace({
+    root: join(fixture, ".."),
+  });
+  const opening = workspace.openDocument({ path: fixture });
+  const failure = expect(opening).rejects.toMatchObject({
+    errorCode: "INTERNAL_QUERY_FAILURE",
+  });
+  try {
+    // Let the owning open allocate its candidate before terminating that worker.
+    await Promise.resolve();
+    await Promise.resolve();
+    const worker = workers.at(-1);
+    expect(worker).toBeDefined();
+    await worker.terminate();
+    await failure;
+    expect(workspace.list().ontologies).toEqual([]);
+  } finally {
     await workspace.close();
   }
 });
