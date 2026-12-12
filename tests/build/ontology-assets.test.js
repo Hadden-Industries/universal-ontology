@@ -46,6 +46,12 @@ const LEGACY_RDF_XML = `<?xml version="1.0" encoding="utf-8"?>
 </rdf:RDF>
 `;
 
+const REFERENCE_DATA = `<rdf:RDF
+  xmlns:owl="http://www.w3.org/2002/07/owl#"
+  xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <owl:Ontology rdf:about="https://haddenindustries.com/ontology/universal/reference-data/"/>
+</rdf:RDF>`;
+
 async function ontologySource(root, outputPath, content = RDF_XML) {
   const sourcePath = join(root, ...outputPath.split("/"));
   await mkdir(dirname(sourcePath), { recursive: true });
@@ -58,13 +64,18 @@ test("renders JSON-LD and CSV for every current source and generated alias", asy
 
   try {
     const source = await ontologySource(root, "universal/core/20260701");
+    const dependency = await ontologySource(
+      root,
+      "universal/reference-data/20260101",
+      REFERENCE_DATA,
+    );
     const assets = await createOntologyBuildAssets({
-      ontologySources: [source],
+      ontologySources: [source, dependency],
       workerCount: 2,
     });
 
     const nonQueryAssetPaths = [...assets.keys()]
-      .filter((assetPath) => !assetPath.startsWith("query/v1/"))
+      .filter((assetPath) => assetPath.startsWith("universal/core/"))
       .sort();
 
     expect(nonQueryAssetPaths).toEqual([
@@ -94,15 +105,18 @@ test("renders JSON-LD and CSV for every current source and generated alias", asy
         assetPath.startsWith("query/v1/channels/"),
       ),
     ).toBe(false);
-    expect(catalog.releases).toHaveLength(1);
-    expect(catalog.releases[0]).toMatchObject({
+    expect(catalog.releases).toHaveLength(2);
+    const releaseCatalogEntry = catalog.releases.find(
+      ({ ontologyArtifactFamilyId }) =>
+        ontologyArtifactFamilyId === "universal/core",
+    );
+    expect(releaseCatalogEntry).toMatchObject({
       ontologyArtifactFamilyId: "universal/core",
       versionTag: "20260701",
       latestStableRelease: true,
       sourceArtifactRelativePath: "universal/core/20260701",
     });
 
-    const releaseCatalogEntry = catalog.releases[0];
     const releaseAssetPath = `query/v1/${releaseCatalogEntry.queryIndexRelativePath}`;
     const releaseContent = assets.get(releaseAssetPath);
     expect(releaseContent).toBeDefined();
@@ -119,6 +133,21 @@ test("renders JSON-LD and CSV for every current source and generated alias", asy
     );
     expect(assets.get("universal/core/latest")).toEqual(
       Buffer.from(RDF_XML, "utf8"),
+    );
+    const unstableDocument = JSON.parse(
+      assets.get("universal/core/latest-unstable.jsonld").toString("utf8"),
+    );
+    expect(unstableDocument).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          "http://www.w3.org/2002/07/owl#imports": [
+            {
+              "@id":
+                "https://haddenindustries.com/ontology/universal/reference-data/latest-unstable",
+            },
+          ],
+        }),
+      ]),
     );
 
     for (const outputPath of [
@@ -152,8 +181,13 @@ test("uses the source version when generating a historical CSV asset", async () 
       "universal/core/20260610",
       LEGACY_RDF_XML,
     );
+    const dependency = await ontologySource(
+      root,
+      "universal/reference-data/20260610",
+      REFERENCE_DATA,
+    );
     const assets = await createOntologyBuildAssets({
-      ontologySources: [source],
+      ontologySources: [source, dependency],
       workerCount: 1,
     });
     const csv = assets.get("universal/core/20260610.csv").toString("utf8");

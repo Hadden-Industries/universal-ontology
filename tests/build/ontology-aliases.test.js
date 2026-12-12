@@ -11,6 +11,9 @@ async function ontologySource(root, outputPath, content) {
   return { sourcePath, outputPath };
 }
 
+const EMPTY_ONTOLOGY =
+  '<owl:Ontology xmlns:owl="http://www.w3.org/2002/07/owl#"/>';
+
 test("selects the binary-greatest exact eight-digit version for each stable alias", async () => {
   const root = await mkdtemp(join(tmpdir(), "uo-aliases-"));
 
@@ -53,13 +56,15 @@ test("selects the binary-greatest exact eight-digit version for each stable alia
 test("rewrites every internal import in Universal unstable aliases without changing other bytes", async () => {
   const root = await mkdtemp(join(tmpdir(), "uo-unstable-alias-"));
   const stable = [
-    '<?xml version="1.0" encoding="utf-8"?>',
-    '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:owl="http://www.w3.org/2002/07/owl#">',
-    '  <owl:Ontology rdf:about="https://haddenindustries.com/ontology/universal/core/">',
+    '\uFEFF<?xml version="1.0" encoding="utf-8"?>',
+    '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:owl="http://www.w3.org/2002/07/owl#" xmlns:o="http://www.w3.org/2002/07/owl#">',
+    '<!-- Café 🧪 <owl:imports rdf:resource="https://haddenindustries.com/ontology/universal/comment/20260714"/> -->',
+    '  <owl:Ontology xml:base="https://haddenindustries.com/ontology/" rdf:about="https://haddenindustries.com/ontology/universal/core/">',
     '    <owl:versionIRI rdf:resource="https://haddenindustries.com/ontology/universal/core/20260714"/>',
     '    <owl:imports rdf:resource="https://haddenindustries.com/ontology/universal/reference-data/20260714"/>',
-    '    <owl:imports rdf:resource="https://haddenindustries.com/ontology/universal/extended/20260626"/>',
-    '    <owl:imports rdf:resource="https://haddenindustries.com/ontology/iso-iec/11179/-3/ed-4/20260714"/>',
+    "    <o:imports r:resource = 'https://haddenindustries.com/ontology/universal/extended/2026062&#54;'/>",
+    '    <o:imports r:resource="iso-iec/11179/-3/ed-4/20260714"/>',
+    '    <o:imports><rdf:Description r:about="https://haddenindustries.com/ontology/universal/reference-data/20260714"/></o:imports>',
     '    <owl:imports rdf:resource="https://www.w3.org/2002/07/owl"/>',
     '    <owl:imports rdf:resource="https://haddenindustriesXcom/ontology/universal/core/20260714"/>',
     "  </owl:Ontology>",
@@ -67,13 +72,15 @@ test("rewrites every internal import in Universal unstable aliases without chang
     "",
   ].join("\r\n");
   const expectedUnstable = [
-    '<?xml version="1.0" encoding="utf-8"?>',
-    '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:owl="http://www.w3.org/2002/07/owl#">',
-    '  <owl:Ontology rdf:about="https://haddenindustries.com/ontology/universal/core/">',
+    '\uFEFF<?xml version="1.0" encoding="utf-8"?>',
+    '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:owl="http://www.w3.org/2002/07/owl#" xmlns:o="http://www.w3.org/2002/07/owl#">',
+    '<!-- Café 🧪 <owl:imports rdf:resource="https://haddenindustries.com/ontology/universal/comment/20260714"/> -->',
+    '  <owl:Ontology xml:base="https://haddenindustries.com/ontology/" rdf:about="https://haddenindustries.com/ontology/universal/core/">',
     '    <owl:versionIRI rdf:resource="https://haddenindustries.com/ontology/universal/core/20260714"/>',
     '    <owl:imports rdf:resource="https://haddenindustries.com/ontology/universal/reference-data/latest-unstable"/>',
-    '    <owl:imports rdf:resource="https://haddenindustries.com/ontology/universal/extended/latest-unstable"/>',
-    '    <owl:imports rdf:resource="https://haddenindustries.com/ontology/iso-iec/11179/-3/ed-4/latest"/>',
+    "    <o:imports r:resource = 'https://haddenindustries.com/ontology/universal/extended/latest-unstable'/>",
+    '    <o:imports r:resource="https://haddenindustries.com/ontology/iso-iec/11179/-3/ed-4/latest"/>',
+    '    <o:imports><rdf:Description r:about="https://haddenindustries.com/ontology/universal/reference-data/latest-unstable"/></o:imports>',
     '    <owl:imports rdf:resource="https://www.w3.org/2002/07/owl"/>',
     '    <owl:imports rdf:resource="https://haddenindustriesXcom/ontology/universal/core/20260714"/>',
     "  </owl:Ontology>",
@@ -88,7 +95,16 @@ test("rewrites every internal import in Universal unstable aliases without chang
       stable,
     );
     const aliases = await generateOntologyAliases({
-      ontologySources: [source],
+      ontologySources: [
+        source,
+        ...(await Promise.all(
+          [
+            "universal/reference-data/20260714",
+            "universal/extended/20260626",
+            "iso-iec/11179/-3/ed-4/20260714",
+          ].map((path) => ontologySource(root, path, EMPTY_ONTOLOGY)),
+        )),
+      ],
     });
 
     expect(aliases.get("universal/core/latest")).toEqual(
@@ -97,6 +113,38 @@ test("rewrites every internal import in Universal unstable aliases without chang
     expect(aliases.get("universal/core/latest-unstable")).toEqual(
       Buffer.from(expectedUnstable, "utf8"),
     );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("preserves external-only imports and refuses absent internal routes", async () => {
+  const root = await mkdtemp(join(tmpdir(), "uo-alias-imports-"));
+  const render = (iri) =>
+    `<owl:Ontology xmlns:owl="http://www.w3.org/2002/07/owl#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><owl:imports rdf:resource="${iri}"/></owl:Ontology>`;
+  try {
+    const external = render("https://example.org/vocabulary");
+    const source = await ontologySource(
+      root,
+      "universal/core/20260714",
+      external,
+    );
+    const aliases = await generateOntologyAliases({
+      ontologySources: [source],
+    });
+    expect(aliases.get("universal/core/latest-unstable")).toEqual(
+      Buffer.from(external),
+    );
+
+    await writeFile(
+      source.sourcePath,
+      render(
+        "https://haddenindustries.com/ontology/universal/missing/20260714",
+      ),
+    );
+    await expect(
+      generateOntologyAliases({ ontologySources: [source] }),
+    ).rejects.toThrow(/missing\/20260714/u);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
