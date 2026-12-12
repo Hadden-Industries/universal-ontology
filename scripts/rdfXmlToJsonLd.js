@@ -202,7 +202,7 @@ class RdfXmlParserWithLocalEntities extends RdfXmlParser {
     // active declarations after removing comments and resolving text values.
     super.onDoctype(
       [...readRdfXmlLocalEntities(doctype)]
-        .map(([name, value]) => `<!ENTITY ${name} "${value}">`)
+        .map(([name, { value }]) => `<!ENTITY ${name} "${value}">`)
         .join("\n"),
     );
   }

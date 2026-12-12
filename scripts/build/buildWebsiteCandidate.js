@@ -19,7 +19,7 @@ import { createWebsiteConfig } from "./createWebsiteConfig.js";
 import { selectOntologyAliasSources } from "./ontologyAliases.js";
 import {
   DATED_ONTOLOGY_VERSION_PATTERN,
-  PUBLIC_ONTOLOGY_ROOT_IRI,
+  ontologyPublicationBaseIri,
   ontologyPublicationPath,
 } from "./ontologyPublication.js";
 import { resolveOutputPath } from "./sourceInventory.js";
@@ -234,7 +234,6 @@ export async function addOntologyReferences(
       reference(full, `${full}.xmi`);
     }
   }
-  const ontologyRoot = new URL(PUBLIC_ONTOLOGY_ROOT_IRI);
   const datedPaths = ontologySources
     .map(({ outputPath }) => outputPath)
     .filter((path) =>
@@ -245,7 +244,7 @@ export async function addOntologyReferences(
     const quads = await parseRdfXmlToQuads({
       rdfXml,
       sourceName: path,
-      fallbackBaseIri: new URL(`${posix.dirname(path)}/`, ontologyRoot).href,
+      fallbackBaseIri: ontologyPublicationBaseIri(path),
     });
     for (const { predicate, object } of quads) {
       if (

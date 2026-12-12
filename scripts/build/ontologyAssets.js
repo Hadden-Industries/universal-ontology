@@ -1,17 +1,10 @@
 import { stat } from "node:fs/promises";
-import { posix } from "node:path";
 
 import { createOntologyQueryArtifacts } from "./createOntologyQueryArtifacts.js";
 import { renderOntologyAssetsWithWorkers } from "./ontologyAssetWorkerPool.js";
 import { generateOntologyAliases } from "./ontologyAliases.js";
 import { createFullOntologyAssets } from "./fullOntologyAssets.js";
-import { PUBLIC_ONTOLOGY_ROOT_IRI } from "./ontologyPublication.js";
-
-const PUBLIC_ONTOLOGY_ROOT = new URL(PUBLIC_ONTOLOGY_ROOT_IRI);
-
-function buildFallbackBaseIri(outputPath) {
-  return new URL(`${posix.dirname(outputPath)}/`, PUBLIC_ONTOLOGY_ROOT).href;
-}
+import { ontologyPublicationBaseIri } from "./ontologyPublication.js";
 
 export async function createOntologyBuildAssets({
   ontologySources,
@@ -46,7 +39,7 @@ export async function createOntologyBuildAssets({
         outputPath: source.outputPath,
         sourcePath: source.sourcePath,
         size: (await stat(source.sourcePath)).size,
-        fallbackBaseIRI: buildFallbackBaseIri(source.outputPath),
+        fallbackBaseIRI: ontologyPublicationBaseIri(source.outputPath),
       })),
   );
 
@@ -55,7 +48,7 @@ export async function createOntologyBuildAssets({
       outputPath,
       content,
       size: content.byteLength,
-      fallbackBaseIRI: buildFallbackBaseIri(outputPath),
+      fallbackBaseIRI: ontologyPublicationBaseIri(outputPath),
     });
   }
 

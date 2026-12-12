@@ -7,6 +7,7 @@ import { parseRdfXmlToQuads } from "../rdfXmlToJsonLd.js";
 import { registerRdfXmlLocalEntities } from "../ontology/rdfXmlLocalEntities.js";
 import {
   DATED_ONTOLOGY_VERSION_PATTERN as DATED_VERSION,
+  ontologyPublicationBaseIri,
   ontologyPublicationPath,
   publishedOntologyIri,
 } from "./ontologyPublication.js";
@@ -17,7 +18,7 @@ const XML_NAMESPACE = "http://www.w3.org/XML/1998/namespace";
 const IMPORT_IRI = `${OWL_NAMESPACE}imports`;
 
 /** Locate target attribute values in the admitted XML without serializing it. */
-function replaceImportAttributes(source, base, targets) {
+function replaceImportAttributes(source, base, replacementFor) {
   const parser = new SaxesParser({ xmlns: true });
   const rdfIris = new RdfXmlParser({ validateUri: true });
   const resolveIri = (value, baseIRI) =>
@@ -26,11 +27,24 @@ function replaceImportAttributes(source, base, targets) {
   const elements = [{ base, literal: false, importProperty: false }];
   const spans = [];
   const reifiedImports = new Map();
-  registerRdfXmlLocalEntities(parser);
+  const localEntities = registerRdfXmlLocalEntities(parser);
   parser.on("opentagstart", () => attributes.clear());
   parser.on("attribute", ({ name }) =>
     attributes.set(name, parser.position - 1),
   );
+  const quotedValue = (attribute) => {
+    const end = attributes.get(attribute.name);
+    const quote = source[end];
+    const opening = source.lastIndexOf(quote, end - 1);
+    if ((quote !== '"' && quote !== "'") || opening < 0)
+      throw new Error("Cannot locate the ontology import attribute value.");
+    const start = opening + 1;
+    return { start, end, quote, written: source.slice(start, end) };
+  };
+  const needsExpansion = ({ written }) =>
+    [...written.matchAll(/&([^#;\s]+);/gu)].some(
+      ([, name]) => localEntities.get(name)?.needsExpansion,
+    );
   parser.on("opentag", ({ uri, local, attributes: resolved }) => {
     const parent = elements.at(-1);
     if (parent.literal) {
@@ -49,6 +63,9 @@ function replaceImportAttributes(source, base, targets) {
     const xmlBase = get(XML_NAMESPACE, "base");
     const frame = {
       base: xmlBase ? resolveIri(xmlBase.value, parent.base) : parent.base,
+      unresolvedBaseEntity:
+        parent.unresolvedBaseEntity ||
+        (xmlBase && needsExpansion(quotedValue(xmlBase))),
       importProperty: uri === OWL_NAMESPACE && local === "imports",
     };
     const statementId = frame.importProperty && get(RDF_NAMESPACE, "ID");
@@ -61,13 +78,16 @@ function replaceImportAttributes(source, base, targets) {
         ? get(RDF_NAMESPACE, "about")
         : undefined;
     if (!attribute) return;
+    // The native XML reader handles literal entity values. Refuse an import
+    // that would require another expansion stage to determine its target.
+    const { start, end, quote, written } = quotedValue(attribute);
+    if (frame.unresolvedBaseEntity || needsExpansion({ written }))
+      throw new Error(
+        "Ontology import uses a local XML entity requiring additional expansion.",
+      );
 
     const iri = resolveIri(attribute.value, frame.base);
-    const replacement = targets.get(iri);
-    if (!replacement && ontologyPublicationPath(iri) !== undefined)
-      throw new Error(
-        `RDF/XML readers disagree on the ontology import ${iri}.`,
-      );
+    const replacement = replacementFor(iri);
     if (!replacement) return;
     const statementIri = frame.importProperty
       ? frame.statementIri
@@ -76,13 +96,8 @@ function replaceImportAttributes(source, base, targets) {
 
     // The attribute event follows its closing quote. Validated XML has no
     // intervening raw occurrence of the delimiter, even with entity references.
-    const end = attributes.get(attribute.name);
-    const quote = source[end];
-    const opening = source.lastIndexOf(quote, end - 1);
-    if ((quote !== '"' && quote !== "'") || opening < 0)
-      throw new Error("Cannot locate the ontology import attribute value.");
     spans.push({
-      start: opening + 1,
+      start,
       end,
       replacement: replacement
         .replaceAll("&", "&amp;")
@@ -109,7 +124,7 @@ async function createUnstableAlias(
   aliasSources,
   sourcePaths,
 ) {
-  const base = publishedOntologyIri(`${posix.dirname(outputPath)}/`);
+  const base = ontologyPublicationBaseIri(outputPath);
   const parse = (rdfXml) =>
     parseRdfXmlToQuads({
       rdfXml,
@@ -123,16 +138,23 @@ async function createUnstableAlias(
   }).decode(stableBytes);
   const quads = await parse(source);
   const targets = new Map();
-  for (const quad of quads) {
-    if (
-      quad.predicate.value !== IMPORT_IRI ||
-      quad.object.termType !== "NamedNode"
-    )
-      continue;
-
-    const iri = quad.object.value;
+  const knownImports = new Set(
+    quads
+      .filter(
+        ({ predicate, object }) =>
+          predicate.value === IMPORT_IRI && object.termType === "NamedNode",
+      )
+      .map(({ object }) => object.value),
+  );
+  if (!knownImports.size) return stableBytes;
+  const replacementFor = (iri) => {
+    if (targets.has(iri)) return targets.get(iri);
     const path = ontologyPublicationPath(iri);
-    if (path === undefined) continue;
+    if (path === undefined) return undefined;
+    if (!knownImports.has(iri))
+      throw new Error(
+        `RDF/XML readers disagree on the ontology import ${iri}.`,
+      );
     const directory = posix.dirname(path);
     const unstableRoute = posix.join(directory, "latest-unstable");
     const alias = aliasSources.has(unstableRoute)
@@ -142,17 +164,18 @@ async function createUnstableAlias(
       throw new Error(
         `${outputPath}: missing dated source or alias for ${iri}`,
       );
-    targets.set(iri, publishedOntologyIri(alias));
-  }
-  // The XML reader must agree with the RDF parser even when the latter saw
-  // only foreign imports. This catches disagreement over effective xml:base.
-  if (!quads.some(({ predicate }) => predicate.value === IMPORT_IRI))
-    return stableBytes;
+    const replacement = publishedOntologyIri(alias);
+    targets.set(iri, replacement);
+    return replacement;
+  };
   const { xml, reifiedImports } = replaceImportAttributes(
     source,
     base,
-    targets,
+    replacementFor,
   );
+  // Account for semantic imports without a replaceable attribute too. The
+  // final graph comparison refuses any partial change.
+  for (const iri of knownImports) replacementFor(iri);
   if (!targets.size) return stableBytes;
   const expected = quads.map((quad) => {
     if (quad.object.termType !== "NamedNode") return quad;

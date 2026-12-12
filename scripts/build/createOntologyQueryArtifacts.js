@@ -14,11 +14,11 @@ import { OntologyQueryCatalogSchema } from "universal-ontology-query/schemas";
 
 import { renderOntologyAssetsWithWorkers } from "./ontologyAssetWorkerPool.js";
 import {
-  PUBLIC_ONTOLOGY_ROOT_IRI,
+  ontologyPublicationBaseIri,
+  publishedOntologyIri,
   DATED_ONTOLOGY_VERSION_PATTERN as STABLE_RELEASE_NAME_PATTERN,
 } from "./ontologyPublication.js";
 
-const PUBLIC_ONTOLOGY_ROOT = new URL(PUBLIC_ONTOLOGY_ROOT_IRI);
 const IMMUTABLE_RELEASE_NAME_PATTERN = /^(?:\d{8}|v[1-9][0-9]*)$/u;
 
 /** Capture bounded source bytes before parsing, including growth during reads. */
@@ -97,10 +97,6 @@ function selectLatestUniversalSources(ontologySources) {
   );
 }
 
-function buildFallbackBaseIri(outputPath) {
-  return new URL(`${posix.dirname(outputPath)}/`, PUBLIC_ONTOLOGY_ROOT).href;
-}
-
 function requireMatchingReleaseIdentity(index, input) {
   const release = index.resolvedOntologyRelease;
 
@@ -163,8 +159,7 @@ export async function createOntologyQueryArtifacts({
     const versionTag = posix.basename(source.outputPath);
     const content = await captureSource(source.sourcePath);
     const sourceArtifactUrl =
-      source.sourceArtifactUrl ??
-      new URL(source.outputPath, PUBLIC_ONTOLOGY_ROOT).href;
+      source.sourceArtifactUrl ?? publishedOntologyIri(source.outputPath);
     const sourceSha256 = await calculateSha256(content);
     const snapshotId = `urn:uo:snapshot:${await calculateSha256(new TextEncoder().encode(JSON.stringify([2, sourceSha256, sourceArtifactUrl, source.outputPath, sourceCatalog?.sha256 ?? null, ownershipInventory?.sha256 ?? null])))}`;
 
@@ -174,7 +169,7 @@ export async function createOntologyQueryArtifacts({
       content,
       sourceSha256,
       snapshotId,
-      fallbackBaseIRI: buildFallbackBaseIri(source.outputPath),
+      fallbackBaseIRI: ontologyPublicationBaseIri(source.outputPath),
       ontologyArtifactFamilyId,
       versionTag,
       sourceArtifactUrl,

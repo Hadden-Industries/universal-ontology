@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { generateOntologyAliases } from "../../scripts/build/ontologyAliases.js";
+import { addOntologyReferences } from "../../scripts/build/buildWebsiteCandidate.js";
+import { parseRdfXmlToQuads } from "../../scripts/rdfXmlToJsonLd.js";
 
 async function ontologySource(root, outputPath, content) {
   const sourcePath = join(root, ...outputPath.split("/"));
@@ -213,14 +215,19 @@ test("resolves active numeric entity declarations and website routes without tou
   const literal =
     '<owl:imports xml:base="invalid base" rdf:ID="do not touch"/>';
   const source = `<!DOCTYPE rdf:RDF [
+    <?example <!ENTITY dep "other">?>
+    <!ENTITY % sample '<!ENTITY dep "other">'>
     <!ENTITY dep "dep">
     <!-- <!ENTITY dep "other"> -->
+    <!ENTITY unused "O&#39;Brien">
+    <!ENTITY label "Fish &amp; Chips">
     <!ENTITY published "https://HADDENINDUSTRIES.COM:443/ontology&#47;">
     ]>
     <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:owl="http://www.w3.org/2002/07/owl#" xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#">
     <owl:Ontology rdf:about="">
       <owl:imports rdf:resource="${realTarget}"/>
-      <rdfs:label rdf:parseType="Literal">${literal}</rdfs:label>
+      <owl:imports rdf:resource="https://vocab.2026/test"/>
+      <rdfs:label rdf:parseType="Literal">${literal}<span>&label;</span></rdfs:label>
     </owl:Ontology>
     </rdf:RDF>`;
   try {
@@ -237,6 +244,79 @@ test("resolves active numeric entity declarations and website routes without tou
         realTarget,
         "https://haddenindustries.com/ontology/universal/dep/latest-unstable",
       ),
+    );
+    const graph = await parseRdfXmlToQuads({
+      rdfXml: aliases.get("universal/Some Family/latest-unstable"),
+      sourceName: "alias with literal markup",
+      fallbackBaseIri:
+        "https://haddenindustries.com/ontology/universal/Some%20Family/",
+    });
+    expect(
+      graph.find(({ predicate }) => predicate.value.endsWith("#label")).object
+        .value,
+    ).toContain("<span>Fish &amp; Chips</span>");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("refuses a generated entity reference when deciding an import target", async () => {
+  const root = await mkdtemp(join(tmpdir(), "uo-alias-entity-refusal-"));
+  const base = "https://haddenindustries.com/ontology/universal/";
+  try {
+    const source = `<!DOCTYPE rdf:RDF [<!ENTITY dep "a&#38;amp;b">]>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:owl="http://www.w3.org/2002/07/owl#">
+  <owl:Ontology rdf:about=""><owl:imports rdf:resource="${base}&dep;/20260101"/></owl:Ontology>
+</rdf:RDF>`;
+    const ontologySources = await Promise.all([
+      ontologySource(root, "universal/core/20260101", source),
+      ontologySource(root, "universal/a&b/20260101", EMPTY_ONTOLOGY),
+      ontologySource(root, "universal/a&amp;b/20260101", EMPTY_ONTOLOGY),
+      ontologySource(root, "universal/a&/20260101", EMPTY_ONTOLOGY),
+    ]);
+    await expect(generateOntologyAliases({ ontologySources })).rejects.toThrow(
+      /local XML entity requiring additional expansion/u,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a reserved path character has the same relative import base in aliases and website references", async () => {
+  const root = await mkdtemp(join(tmpdir(), "uo-alias-relative-base-"));
+  const name = "universal/A#B";
+  const relative = "dep/20260101";
+  const source = `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:owl="http://www.w3.org/2002/07/owl#">
+    <owl:Ontology rdf:about=""><owl:imports rdf:resource="${relative}"/></owl:Ontology>
+  </rdf:RDF>`;
+  try {
+    const ontologySources = await Promise.all([
+      ontologySource(root, `${name}/20260101`, source),
+      ontologySource(root, `${name}/${relative}`, EMPTY_ONTOLOGY),
+      ontologySource(root, `universal/${relative}`, EMPTY_ONTOLOGY),
+    ]);
+    const aliases = await generateOntologyAliases({ ontologySources });
+    for (const [path, content] of aliases)
+      await ontologySource(root, path, content);
+    const members = new Map(
+      [
+        "ontology.html",
+        ...[
+          ...ontologySources.map(({ outputPath }) => outputPath),
+          ...aliases.keys(),
+        ].flatMap((path) => [path, `${path}.jsonld`, `${path}.csv`]),
+      ].map((path) => [path, { references: new Set() }]),
+    );
+    await addOntologyReferences(
+      members,
+      ontologySources,
+      { candidates: [] },
+      root,
+    );
+    for (const source of [`${name}/20260101`, `${name}/latest`])
+      expect(members.get(source).references).toContain(`${name}/${relative}`);
+    expect(members.get(`${name}/latest-unstable`).references).toContain(
+      `${name}/dep/latest-unstable`,
     );
   } finally {
     await rm(root, { recursive: true, force: true });
