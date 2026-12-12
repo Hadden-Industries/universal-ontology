@@ -1,8 +1,5 @@
 import { OntologyVersionTagSchema } from "./ontologyQuerySchemas.js";
-import {
-  resolveApplicableOntologyProjectionPropertyIris,
-  resolveLegacySourceInterpretations,
-} from "universal-ontology-projection-policy";
+import { resolveOntologyEvidenceProjectionPolicy } from "universal-ontology-projection-policy";
 
 const uoSeries =
   /^https:\/\/haddenindustries\.com\/ontology\/(universal\/(?:core|extended|reference-data))\/?$/u;
@@ -33,23 +30,7 @@ export function documentProjectionPolicy({ ontologyIRI, versionIRI }) {
     };
   const path = `/${series}/${version}`;
   return {
-    definitionPredicates: [
-      ...new Set([
-        `${skos}definition`,
-        ...resolveApplicableOntologyProjectionPropertyIris(path, "definition"),
-      ]),
-    ],
-    labelPredicates: [
-      ...new Set([
-        `${skos}prefLabel`,
-        `${rdfs}label`,
-        ...resolveApplicableOntologyProjectionPropertyIris(
-          path,
-          "preferredLabel",
-        ),
-      ]),
-    ],
-    legacySources: resolveLegacySourceInterpretations(path),
+    ...resolveOntologyEvidenceProjectionPolicy(path),
     interpretation: "uo_field_property_history_v1",
   };
 }

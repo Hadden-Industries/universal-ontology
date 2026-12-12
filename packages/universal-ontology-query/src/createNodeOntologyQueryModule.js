@@ -1,10 +1,7 @@
 import { createHash } from "node:crypto";
 import { Buffer } from "node:buffer";
 import { isDeepStrictEqual } from "node:util";
-import {
-  resolveApplicableOntologyProjectionPropertyIris,
-  resolveLegacySourceInterpretations,
-} from "universal-ontology-projection-policy";
+import { resolveOntologyEvidenceProjectionPolicy } from "universal-ontology-projection-policy";
 import { createOntologyQueryModule } from "./createOntologyQueryModule.js";
 import { createOntologyQueryCatalogSession } from "./createOntologyQueryCatalogSession.js";
 import { selectOntologyCatalogReleases } from "./selectOntologyCatalogReleases.js";
@@ -203,15 +200,9 @@ export function createNodeOntologyQueryModule(options) {
     return Object.fromEntries(
       selection.releases.map((release) => [
         release.snapshotId,
-        {
-          definitionPredicates: resolveApplicableOntologyProjectionPropertyIris(
-            release.sourceArtifactRelativePath,
-            "definition",
-          ),
-          legacySources: resolveLegacySourceInterpretations(
-            release.sourceArtifactRelativePath,
-          ),
-        },
+        resolveOntologyEvidenceProjectionPolicy(
+          release.sourceArtifactRelativePath,
+        ),
       ]),
     );
   }

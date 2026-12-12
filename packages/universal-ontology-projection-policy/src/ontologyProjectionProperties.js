@@ -371,3 +371,37 @@ export const resolveApplicableOntologyProjectionPropertyIris =
 
 export const resolveLegacySourceInterpretations =
   createLegacySourceInterpretationResolver(fieldPropertyHistory);
+
+/**
+ * Resolve every applicable evidence role for one verified release path.
+ * Standard labels and definitions remain evidence alongside retained historical
+ * properties; display consumers continue to select a single property separately.
+ * Callers handling arbitrary documents must verify authored identities first.
+ *
+ * @param {string} ontologyPath - Verified ontology series and release path.
+ * @returns {{labelPredicates: string[], definitionPredicates: string[], legacySources: object[]}}
+ */
+export function resolveOntologyEvidenceProjectionPolicy(ontologyPath) {
+  return {
+    labelPredicates: [
+      ...new Set([
+        "http://www.w3.org/2004/02/skos/core#prefLabel",
+        "http://www.w3.org/2000/01/rdf-schema#label",
+        ...resolveApplicableOntologyProjectionPropertyIris(
+          ontologyPath,
+          "preferredLabel",
+        ),
+      ]),
+    ],
+    definitionPredicates: [
+      ...new Set([
+        "http://www.w3.org/2004/02/skos/core#definition",
+        ...resolveApplicableOntologyProjectionPropertyIris(
+          ontologyPath,
+          "definition",
+        ),
+      ]),
+    ],
+    legacySources: resolveLegacySourceInterpretations(ontologyPath),
+  };
+}

@@ -39,6 +39,42 @@ test("published field history satisfies its local schema without mutation or rem
 
 const FIELD_NAMES = ["preferredLabel", "definition", "creator"];
 
+test.each([
+  ["universal/core", "20260624", "20260625"],
+  ["universal/extended", "20260625", "20260626"],
+  ["universal/reference-data", "20260623", "20260624"],
+  ["iso-iec/11179/-3/ed-4", "20260617", "20260618"],
+  ["iso/31073/ed-1", "20260625", "20260626"],
+])(
+  "composes evidence roles while preserving display selection for %s",
+  (series, before, transition) => {
+    for (const [version, display] of [
+      [before, "http://purl.org/dc/terms/title"],
+      [transition, "http://www.w3.org/2004/02/skos/core#prefLabel"],
+    ]) {
+      const path = `${series}/${version}`;
+      const policy =
+        projectionProperties.resolveOntologyEvidenceProjectionPolicy(path);
+      expect(policy.labelPredicates).toEqual([
+        "http://www.w3.org/2004/02/skos/core#prefLabel",
+        "http://www.w3.org/2000/01/rdf-schema#label",
+        "http://purl.org/dc/terms/title",
+      ]);
+      expect(policy.definitionPredicates).toEqual([
+        "http://www.w3.org/2004/02/skos/core#definition",
+        "http://purl.org/dc/terms/description",
+      ]);
+      expect(
+        projectionProperties.resolveOntologyProjectionProperties(path)
+          .preferredLabel,
+      ).toBe(display);
+      expect(policy.labelPredicates).not.toContain(
+        "http://purl.org/dc/terms/description",
+      );
+    }
+  },
+);
+
 test("legacy interpretation identity ignores object order and retains all validated values", () => {
   const declaration = validDeclaration();
   const interpretation = {
