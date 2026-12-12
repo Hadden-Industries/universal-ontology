@@ -16,17 +16,20 @@ const rdfs = "http://www.w3.org/2000/01/rdf-schema#";
  */
 export function documentProjectionPolicy({ ontologyIRI, versionIRI }) {
   const ontology = ontologyIRI?.value ?? "";
+  const uoIdentity = uoSeries.exec(ontology);
   const historicalIdentity = historicalIsoSeries.exec(ontology);
-  const [, publicationRoot, candidate] =
-    uoSeries.exec(ontology) ?? historicalIdentity ?? [];
+  const [, publicationRoot, candidate] = uoIdentity ?? historicalIdentity ?? [];
   const series =
     candidate && hasOntologyProjectionHistory(`/${candidate}/`)
       ? candidate
       : undefined;
   const prefix = `${publicationRoot}${series}/`;
-  const version = versionIRI?.value?.startsWith(prefix)
+  const authoredVersion = versionIRI?.value?.startsWith(prefix)
     ? versionIRI.value.slice(prefix.length)
     : "";
+  const version = uoIdentity
+    ? authoredVersion.replace(/^(\d{8})\/$/u, "$1")
+    : authoredVersion;
   const namedEditionThree =
     historicalIdentity &&
     !ontology.endsWith("/") &&

@@ -332,6 +332,19 @@ describe("native Git PR check selection", () => {
     expect(plan.requiredJobs).toContain("development");
   });
 
+  test("activation-only edits select actual Node document startup checks", () => {
+    const path = "policy/activation.ttl";
+    write(
+      path,
+      `${readFileSync(new URL(`../${path}`, import.meta.url), "utf8")}\n# activation review\n`,
+    );
+    commit([path]);
+    const plan = corePlan();
+    expect(plan.scopes.product_tests).toBe(true);
+    expect(plan.requiredJobs).toContain("node");
+    expect(plan.scopes.python_setup_tests).toBe(true);
+  });
+
   test.each([
     ["src/external/time.rdf", true],
     ["src/external/time.rdf.url", false],

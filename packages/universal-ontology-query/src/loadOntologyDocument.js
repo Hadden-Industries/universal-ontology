@@ -119,6 +119,42 @@ function validateSelection(input, snapshotRef) {
     throw new OntologyQueryError("QUERY_INDEX_DIGEST_MISMATCH");
 }
 
+function assertReviewedDocument(store, rootGraph, authored, reviewed) {
+  const ontologyIri = reviewed.ontologyIri.replace(/\/$/u, "");
+  const headers = [ontologyIri, `${ontologyIri}/`]
+    .map((iri) => oxigraph.namedNode(iri))
+    .filter(
+      (header) =>
+        store.match(
+          header,
+          oxigraph.namedNode("http://www.w3.org/1999/02/22-rdf-syntax-ns#type"),
+          oxigraph.namedNode("http://www.w3.org/2002/07/owl#Ontology"),
+          rootGraph,
+        ).length,
+    );
+  const versions =
+    headers.length === 1
+      ? store.match(
+          headers[0],
+          oxigraph.namedNode("http://www.w3.org/2002/07/owl#versionIRI"),
+          null,
+          rootGraph,
+        )
+      : [];
+  if (
+    headers.length !== 1 ||
+    headers[0].value !== authored.ontologyIRI?.value ||
+    versions.length !== 1 ||
+    versions[0].object.termType !== "NamedNode" ||
+    versions[0].object.value !== reviewed.activeVersionIri ||
+    authored.versionIRI?.value !== reviewed.activeVersionIri
+  )
+    throw new OntologyQueryError("ONTOLOGY_DOCUMENT_REFUSED", {
+      message:
+        "Captured ontology header differs from the reviewed active identity.",
+    });
+}
+
 /** Admit one captured root and operator-bound imports through OwlAPI. Index
  * original RDF under distinct named graphs only after OWL reconstruction.
  * The caller owns the resulting view until close().
@@ -132,6 +168,7 @@ export async function loadOntologyDocument({
   viewId,
   requireComplete = false,
   signal,
+  reviewedDocument,
 }) {
   if (!["compatible", "preserve"].includes(parsingMode))
     throw new TypeError("Invalid OWL mapping mode.");
@@ -307,6 +344,14 @@ export async function loadOntologyDocument({
           throw new OntologyQueryError("DATASET_LIMIT_EXCEEDED");
       }
     }
+    const authored = loaded.ontology.getOntologyID();
+    if (reviewedDocument)
+      assertReviewedDocument(
+        store,
+        oxigraph.namedNode(root.snapshotId),
+        authored,
+        reviewedDocument,
+      );
     function resourceRows(subject, graph, limit) {
       if (subject.termType === "BlankNode")
         return (blankStatements.get(subject.value) ?? [])
@@ -340,7 +385,6 @@ export async function loadOntologyDocument({
       knownTerms,
       includeOccurrences: true,
     };
-    const authored = loaded.ontology.getOntologyID();
     const titlePredicate = oxigraph.namedNode("http://purl.org/dc/terms/title");
     const title =
       authored.ontologyIRI &&

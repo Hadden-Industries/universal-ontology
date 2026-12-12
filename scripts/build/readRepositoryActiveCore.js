@@ -1,10 +1,12 @@
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import oxigraph from "oxigraph";
 
 const policy = "https://haddenindustries.com/ontology/policy#";
 const activation = "https://haddenindustries.com/ontology/policy/activation/";
 const core = "https://haddenindustries.com/ontology/universal/core/";
+const publicRoot = "https://haddenindustries.com/ontology/";
 const named = oxigraph.namedNode;
 
 /**
@@ -13,7 +15,8 @@ const named = oxigraph.namedNode;
  * The caller must compare the digest with its authoritative captured bytes.
  *
  * @param {string} repositoryRoot - Repository containing policy/activation.ttl.
- * @returns {Promise<{relativePath: string, digest: string, activeVersionIri: string}>}
+ * @returns {Promise<{relativePath: string, digest: string, activeVersionIri: string, ontologyIri: string}>}
+ * The authored ontology IRI is returned with its exact reviewed lexical slash form.
  */
 export async function readRepositoryActiveCore(repositoryRoot) {
   const bytes = await readFile(
@@ -23,7 +26,11 @@ export async function readRepositoryActiveCore(repositoryRoot) {
   const invalid = (message) =>
     new Error(`Invalid repository active Core: ${message}`);
   try {
-    store.load(bytes, { format: "text/turtle" });
+    store.load(bytes, {
+      format: "text/turtle",
+      base_iri: pathToFileURL(resolve(repositoryRoot, "policy/activation.ttl"))
+        .href,
+    });
     const type = named("http://www.w3.org/1999/02/22-rdf-syntax-ns#type");
     const current = named(`${activation}ActiveSet`);
     const members = store
@@ -40,43 +47,88 @@ export async function readRepositoryActiveCore(repositoryRoot) {
       members.some((member) => !owned.some((term) => term.equals(member)))
     )
       throw invalid("current ActiveSet must account for every owned module.");
-    function single(subject, predicate, termType) {
+    function single(subject, predicate, termType, namespace = policy) {
       const values = store
-        .match(subject, named(`${policy}${predicate}`), null)
+        .match(subject, named(`${namespace}${predicate}`), null)
         .map((q) => q.object);
       if (values.length !== 1 || values[0].termType !== termType)
         throw invalid(`expected one ${termType} ${predicate}.`);
       return values[0].value;
     }
-    const coreModules = members.filter((member) => {
+    // Keep the registry admission contract aligned with load_owned_modules;
+    // selecting Core must not silently admit an invalid sibling binding.
+    const modules = members.map((member) => {
+      const namespaces = store.match(
+        member,
+        named(`${policy}ownedNamespace`),
+        null,
+      );
+      if (
+        !namespaces.length ||
+        namespaces.some(({ object }) => object.termType !== "NamedNode")
+      )
+        throw invalid("expected owned namespace IRIs for every module.");
+      single(
+        member,
+        "label",
+        "Literal",
+        "http://www.w3.org/2000/01/rdf-schema#",
+      );
+      if (store.match(member, named(`${policy}isoNaming`), null).length > 1)
+        throw invalid("expected at most one isoNaming value.");
       const ontologyIri = single(member, "ontologyIri", "NamedNode");
-      return ontologyIri === core || ontologyIri === core.slice(0, -1);
+      const workingPath = single(member, "workingPath", "Literal");
+      if (!/^(?:[A-Za-z0-9_-]+\/)+[A-Za-z0-9_.-]+\.owl$/u.test(workingPath))
+        throw invalid("invalid working path.");
+      const relativePath = single(member, "activeArtifactPath", "Literal");
+      const activeVersionIri = single(member, "activeVersionIri", "NamedNode");
+      const digest = single(member, "activeContentDigest", "Literal");
+      const coordinates = /^src\/((?:[A-Za-z0-9_-]+\/)+)(\d{8})$/u.exec(
+        relativePath,
+      );
+      if (!coordinates) throw invalid("expected a reviewed dated source path.");
+      const [, family, version] = coordinates;
+      const date = `${version.slice(0, 4)}-${version.slice(4, 6)}-${version.slice(6, 8)}`;
+      const instant = new Date(`${date}T00:00:00.000Z`);
+      if (
+        version.startsWith("0000") ||
+        Number.isNaN(instant.valueOf()) ||
+        instant.toISOString().slice(0, 10) !== date
+      )
+        throw invalid("invalid active date.");
+      if (
+        ontologyIri.replace(/\/$/u, "") !== publicRoot + family.slice(0, -1) ||
+        activeVersionIri.replace(/\/$/u, "") !== publicRoot + family + version
+      )
+        throw invalid("active path, version and ontology IRI disagree.");
+      if (!/^sha256:[0-9a-f]{64}$/u.test(digest))
+        throw invalid("invalid active SHA-256 digest.");
+      return {
+        relativePath,
+        activeVersionIri,
+        digest,
+        ontologyIri,
+        workingPath,
+      };
     });
+    for (const binding of ["relativePath", "workingPath", "ontologyIri"]) {
+      const values = modules.map((module) =>
+        binding === "ontologyIri"
+          ? module[binding].replace(/\/$/u, "")
+          : module[binding],
+      );
+      if (new Set(values).size !== values.length)
+        throw invalid(`repeated ${binding} binding.`);
+    }
+    const coreModules = modules.filter(
+      ({ ontologyIri }) =>
+        ontologyIri === core || ontologyIri === core.slice(0, -1),
+    );
     if (coreModules.length !== 1)
       throw invalid("expected one current Core module.");
-    const module = coreModules[0];
-    const relativePath = single(module, "activeArtifactPath", "Literal");
-    const activeVersionIri = single(module, "activeVersionIri", "NamedNode");
-    const digest = single(module, "activeContentDigest", "Literal");
-    const version = /^src\/universal\/core\/(\d{8})$/u.exec(relativePath)?.[1];
-    if (!version)
-      throw invalid("expected a dated path under src/universal/core.");
-    const date = `${version.slice(0, 4)}-${version.slice(4, 6)}-${version.slice(6, 8)}`;
-    const instant = new Date(`${date}T00:00:00.000Z`);
-    if (
-      version.startsWith("0000") ||
-      Number.isNaN(instant.valueOf()) ||
-      instant.toISOString().slice(0, 10) !== date
-    )
-      throw invalid("invalid active date.");
-    if (
-      activeVersionIri !== `${core}${version}` &&
-      activeVersionIri !== `${core}${version}/`
-    )
-      throw invalid("active path and version IRI disagree.");
-    if (!/^sha256:[0-9a-f]{64}$/u.test(digest))
-      throw invalid("invalid active SHA-256 digest.");
-    return { relativePath, digest, activeVersionIri };
+    const { relativePath, digest, activeVersionIri, ontologyIri } =
+      coreModules[0];
+    return { relativePath, digest, activeVersionIri, ontologyIri };
   } finally {
     store.free();
   }

@@ -7,12 +7,50 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from rdflib import RDF, RDFS, Graph, Literal, Namespace, URIRef
+
 REPOSITORY = Path(__file__).resolve().parents[1]
 LOCATOR = REPOSITORY / "scripts/build/readRepositoryActiveCore.js"
 CORE = "https://haddenindustries.com/ontology/universal/core"
 sys.path.insert(0, str(REPOSITORY / "scripts"))
 
 from ontology_policy.modules import PolicyDefinitionError, load_owned_modules  # noqa: E402
+
+UOP = Namespace("https://haddenindustries.com/ontology/policy#")
+UOA = Namespace("https://haddenindustries.com/ontology/policy/activation/")
+CORE_MODULE = URIRef("urn:fixture:core")
+EXTENDED_MODULE = URIRef("urn:fixture:extended")
+
+
+def registry_fixture() -> Graph:
+    """Independent reviewed coordinates; mutations never depend on the live registry's date or formatting."""
+    graph = Graph()
+    graph.add((UOA.ActiveSet, RDF.type, UOP.ActiveSet))
+    for member, family, date in (
+        (CORE_MODULE, "core", "20310523"),
+        (EXTENDED_MODULE, "extended", "20310522"),
+    ):
+        ontology = f"https://haddenindustries.com/ontology/universal/{family}/"
+        graph.add((UOA.ActiveSet, UOP.module, member))
+        graph.add((member, RDF.type, UOP.OwnedModule))
+        graph.add((member, RDFS.label, Literal(family)))
+        graph.add((member, UOP.ontologyIri, URIRef(ontology)))
+        graph.add((member, UOP.ownedNamespace, URIRef(ontology)))
+        graph.add(
+            (member, UOP.workingPath, Literal(f"{family}/universal-{family}.owl"))
+        )
+        graph.add(
+            (member, UOP.activeArtifactPath, Literal(f"src/universal/{family}/{date}"))
+        )
+        graph.add(
+            (
+                member,
+                UOP.activeVersionIri,
+                URIRef(ontology + date + ("/" if family == "core" else "")),
+            )
+        )
+        graph.add((member, UOP.activeContentDigest, Literal("sha256:" + "a" * 64)))
+    return graph
 
 
 def node_locator(repository: Path) -> subprocess.CompletedProcess:
@@ -51,6 +89,7 @@ class ActiveCoreParityTest(unittest.TestCase):
                 "relativePath": module.active_artifact_path,
                 "activeVersionIri": str(module.active_version_iri),
                 "digest": module.active_content_digest,
+                "ontologyIri": str(module.ontology_iri),
             },
         )
 
@@ -58,27 +97,105 @@ class ActiveCoreParityTest(unittest.TestCase):
         self.assert_same_selection(REPOSITORY)
 
     def test_active_coordinates_and_refusals_are_consistent(self):
-        activation = (REPOSITORY / "policy/activation.ttl").read_text(encoding="utf-8")
-        advanced = activation.replace(
-            "<" + CORE + "/20260912>", "<" + CORE + "/20260913/>"
-        ).replace('"src/universal/core/20260912"', '"src/universal/core/20260913"')
         with tempfile.TemporaryDirectory(prefix="uo-active-core-parity-") as directory:
             fixture = Path(directory)
             policy = fixture / "policy"
             policy.mkdir()
             record = policy / "activation.ttl"
-            record.write_text(advanced, encoding="utf-8")
+            record.write_text(
+                registry_fixture().serialize(format="turtle"), encoding="utf-8"
+            )
             self.assert_same_selection(fixture)
-            for malformed in (
-                advanced.replace("uop:module uoa:core , ", "uop:module ", 1),
-                advanced.replace(
-                    '"src/universal/core/20260913"', '"src/universal/core/../20260913"'
+            for name, change in (
+                (
+                    "missing membership",
+                    lambda graph: graph.remove(
+                        (UOA.ActiveSet, UOP.module, CORE_MODULE)
+                    ),
                 ),
-                advanced.replace(CORE + "/20260913/", CORE + "/20260912"),
+                (
+                    "escaping path",
+                    lambda graph: graph.set(
+                        (
+                            CORE_MODULE,
+                            UOP.activeArtifactPath,
+                            Literal("src/universal/core/../20310523"),
+                        )
+                    ),
+                ),
+                (
+                    "dishonest version",
+                    lambda graph: graph.set(
+                        (CORE_MODULE, UOP.activeVersionIri, URIRef(CORE + "/20310522"))
+                    ),
+                ),
+                (
+                    "missing working path",
+                    lambda graph: graph.remove((CORE_MODULE, UOP.workingPath, None)),
+                ),
+                (
+                    "repeated working path",
+                    lambda graph: graph.set(
+                        (
+                            EXTENDED_MODULE,
+                            UOP.workingPath,
+                            Literal("core/universal-core.owl"),
+                        )
+                    ),
+                ),
+                (
+                    "Core path assigned to Extended",
+                    lambda graph: graph.set(
+                        (
+                            EXTENDED_MODULE,
+                            UOP.activeArtifactPath,
+                            Literal("src/universal/core/20310523"),
+                        )
+                    ),
+                ),
+                (
+                    "missing label",
+                    lambda graph: graph.remove((EXTENDED_MODULE, RDFS.label, None)),
+                ),
+                (
+                    "literal namespace",
+                    lambda graph: graph.set(
+                        (EXTENDED_MODULE, UOP.ownedNamespace, Literal("not an IRI"))
+                    ),
+                ),
+                (
+                    "missing namespace",
+                    lambda graph: graph.remove(
+                        (EXTENDED_MODULE, UOP.ownedNamespace, None)
+                    ),
+                ),
+                (
+                    "bad non-Core digest",
+                    lambda graph: graph.set(
+                        (
+                            EXTENDED_MODULE,
+                            UOP.activeContentDigest,
+                            Literal("sha256:" + "A" * 64),
+                        )
+                    ),
+                ),
+                (
+                    "bad non-Core date",
+                    lambda graph: graph.set(
+                        (
+                            EXTENDED_MODULE,
+                            UOP.activeArtifactPath,
+                            Literal("src/universal/extended/20310230"),
+                        )
+                    ),
+                ),
             ):
-                with self.subTest(malformed=malformed[:50]):
-                    self.assertNotEqual(malformed, advanced)
-                    record.write_text(malformed, encoding="utf-8")
+                with self.subTest(mutation=name):
+                    malformed = registry_fixture()
+                    change(malformed)
+                    record.write_text(
+                        malformed.serialize(format="turtle"), encoding="utf-8"
+                    )
                     with self.assertRaises(PolicyDefinitionError):
                         load_owned_modules(policy)
                     self.assertNotEqual(node_locator(fixture).returncode, 0)

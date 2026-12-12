@@ -60,7 +60,7 @@ import zipfile
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Iterator, Sequence
+from typing import TYPE_CHECKING, Iterable, Iterator, Sequence
 
 from _commands import SetupError, require_command, run
 from _repository import (
@@ -69,8 +69,9 @@ from _repository import (
     is_ignored,
     tracked_paths_under,
 )
-from ontology_policy.modules import PolicyDefinitionError, load_owned_modules
-from ontology_policy.snapshots import InputError, ModuleSource, read_activated_module
+
+if TYPE_CHECKING:
+    from ontology_policy.snapshots import ModuleSource
 
 SETUP_SCRIPT_PATH = Path(__file__).resolve()
 
@@ -183,6 +184,7 @@ GITHUB_RELEASE_METADATA_MAXIMUM_BYTE_COUNT = 2 * 1024 * 1024
 GITHUB_RELEASE_CHECKSUM_MANIFEST_MAXIMUM_BYTE_COUNT = 8 * 1024 * 1024
 GITHUB_MCP_RELEASE_ARCHIVE_MAXIMUM_BYTE_COUNT = 256 * 1024 * 1024
 GITHUB_MCP_EXECUTABLE_MAXIMUM_BYTE_COUNT = 256 * 1024 * 1024
+UNIVERSAL_ONTOLOGY_MCP_SOURCE_MAXIMUM_BYTE_COUNT = 32 * 1024 * 1024
 POSIX_FILE_EXECUTION_PERMISSION_MASK = stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
 # Python 3.11 exposes Windows reparse tags through `Path.lstat()` even though
 # its higher-level `Path.is_junction()` convenience method arrives only in 3.12.
@@ -1124,6 +1126,14 @@ def github_mcp_host_configuration_entry() -> dict[str, object]:
 def read_repository_active_core(repo: Path) -> ModuleSource:
     """Capture the unique reviewed current Core once for rendering and runtime proof."""
     try:
+        from ontology_policy.modules import PolicyDefinitionError, load_owned_modules
+        from ontology_policy.snapshots import InputError, read_activated_module
+    except ImportError as error:
+        raise SetupError(
+            "Direct ontology setup requires the locked repository Python dependencies; "
+            "run npm run set-up:development before selecting the repository Core."
+        ) from error
+    try:
         modules = load_owned_modules(repo / "policy")
         selected = [
             module
@@ -1135,7 +1145,11 @@ def read_repository_active_core(repo: Path) -> ModuleSource:
             raise SetupError(
                 "The repository must register exactly one active Core module."
             )
-        return read_activated_module(selected[0], repository=repo)
+        return read_activated_module(
+            selected[0],
+            repository=repo,
+            max_bytes=UNIVERSAL_ONTOLOGY_MCP_SOURCE_MAXIMUM_BYTE_COUNT,
+        )
     except (OSError, SyntaxError, PolicyDefinitionError, InputError) as error:
         raise SetupError(
             f"Cannot capture the reviewed repository active Core: {error}"

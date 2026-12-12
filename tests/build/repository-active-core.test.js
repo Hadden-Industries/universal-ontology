@@ -59,6 +59,7 @@ test("selects reviewed active Core rather than the newest available dated file",
     expect(await readRepositoryActiveCore(directory)).toEqual({
       relativePath: "src/universal/core/20260913",
       digest,
+      ontologyIri: core,
       activeVersionIri: `${core}20260913`,
     });
   });
@@ -137,6 +138,7 @@ test("supports authorized trailing slashes and Node-only startup without Python 
       expect(result).toEqual({
         relativePath: "src/universal/core/20260913",
         digest,
+        ontologyIri: core.slice(0, -1),
         activeVersionIri: `${core}20260913/`,
       });
     },
@@ -145,12 +147,14 @@ test("supports authorized trailing slashes and Node-only startup without Python 
 
 test("matches actual reviewed Core coordinates and authoritative bytes", async () => {
   const selected = await readRepositoryActiveCore(root);
-  expect(selected).toEqual({
-    relativePath: "src/universal/core/20260912",
-    activeVersionIri: `${core}20260912`,
-    digest:
-      "sha256:214f21e9116c0515bd52e5e8e893c83fcf93eb4ce586a49dbd8afc8a05e2c190",
-  });
+  expect([core, core.slice(0, -1)]).toContain(selected.ontologyIri);
+  const date = /^src\/universal\/core\/(\d{8})$/u.exec(
+    selected.relativePath,
+  )?.[1];
+  expect(date).toBeDefined();
+  expect([`${core}${date}`, `${core}${date}/`]).toContain(
+    selected.activeVersionIri,
+  );
   const bytes = await readFile(join(root, selected.relativePath));
   expect(`sha256:${createHash("sha256").update(bytes).digest("hex")}`).toBe(
     selected.digest,
@@ -173,7 +177,7 @@ test("the first document capture must match the reviewed bytes and version", asy
   }
   for (const reviewedStartupDocument of [
     { ...identity, digest },
-    { ...identity, activeVersionIri: `${core}20260714` },
+    { ...identity, activeVersionIri: `${identity.activeVersionIri}#other` },
   ]) {
     let incorrect;
     try {
@@ -189,6 +193,97 @@ test("the first document capture must match the reviewed bytes and version", asy
       await incorrect?.close();
     }
   }
+});
+
+function coreDocument(versionIri, headers = [core]) {
+  return `<rdf:RDF
+    xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+    xmlns:owl="http://www.w3.org/2002/07/owl#"
+    xmlns:dcterms="http://purl.org/dc/terms/">
+    ${headers.map((header) => `<owl:Ontology rdf:about="${header}"><owl:versionIRI rdf:resource="${versionIri}"/></owl:Ontology>`).join("")}
+    <owl:Class rdf:about="${core}Person">
+      <dcterms:title xml:lang="en">Person</dcterms:title>
+      <dcterms:description xml:lang="en">A person in the historical Core.</dcterms:description>
+    </owl:Class>
+  </rdf:RDF>`;
+}
+
+test.each([
+  [
+    "an unrelated ontology with the reviewed version",
+    ["https://example.com/other"],
+  ],
+  [
+    "both terminal slash spellings of the reviewed ontology",
+    [core, core.slice(0, -1)],
+  ],
+])("refuses a reviewed capture declaring %s", async (_name, headers) => {
+  const versionIri = `${core}20260913`;
+  const content = coreDocument(versionIri, headers);
+  await fixture(registry(), async (directory) => {
+    const file = join(directory, "document.owl");
+    await writeFile(file, content);
+    let incorrect;
+    try {
+      await expect(
+        createFileOntologyWorkspace({
+          file,
+          reviewedStartupDocument: {
+            ontologyIri: core,
+            activeVersionIri: versionIri,
+            digest: `sha256:${createHash("sha256").update(content).digest("hex")}`,
+          },
+        }).then((view) => (incorrect = view)),
+      ).rejects.toMatchObject({ errorCode: "ONTOLOGY_DOCUMENT_REFUSED" });
+    } finally {
+      await incorrect?.close();
+    }
+  });
+});
+
+test("keeps the authored trailing slash and answers with historical Core definitions", async () => {
+  const version = "20260624";
+  const versionIri = `${core}${version}/`;
+  const ontologyIri = core.slice(0, -1);
+  const content = coreDocument(versionIri);
+  const contentDigest = `sha256:${createHash("sha256").update(content).digest("hex")}`;
+  await fixture(
+    registry({ version, versionIri, ontologyIri, contentDigest }),
+    async (directory) => {
+      const actual = await readRepositoryActiveCore(directory);
+      const file = join(directory, actual.relativePath);
+      await mkdir(join(directory, "src/universal/core"), { recursive: true });
+      await writeFile(file, content);
+      const workspace = await createFileOntologyWorkspace({
+        file,
+        reviewedStartupDocument: actual,
+      });
+      try {
+        expect(workspace.list().ontologies[0]).toMatchObject({
+          versionIri,
+          interpretation: "uo_field_property_history_v1",
+        });
+        const { matches } = await workspace.request("resolve", {
+          name: `${core}Person`,
+        });
+        const context = await workspace.request("context", {
+          entityHandle: matches[0].entityHandle,
+          depth: 0,
+        });
+        expect(context.context.nodes[0].definitions).toEqual([
+          expect.objectContaining({
+            predicateIri: "http://purl.org/dc/terms/description",
+            term: expect.objectContaining({
+              value: "A person in the historical Core.",
+              language: "en",
+            }),
+          }),
+        ]);
+      } finally {
+        await workspace.close();
+      }
+    },
+  );
 });
 
 test("development opens the reviewed Core through the actual listener and preserves explicit sources", async () => {

@@ -148,18 +148,33 @@ def read_module_source(
 
 
 def read_activated_module(
-    module: OwnedModule, repository: Path = REPOSITORY_ROOT
+    module: OwnedModule,
+    repository: Path = REPOSITORY_ROOT,
+    *,
+    max_bytes: int | None = None,
 ) -> ModuleSource:
-    """Capture and verify the dated bytes named in the current activation record."""
+    """Capture reviewed dated bytes once, optionally bounded, and verify before RDF parsing."""
+    if max_bytes is not None and (
+        isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 0
+    ):
+        raise ValueError("max_bytes must be a non-negative integer or None")
     path, version, digest = require_active_identity(module)
     root = repository.resolve()
     if not (root / path).resolve().is_relative_to(root):
         raise InputError(f"Active artifact {path} lies outside the repository.")
-    source = read_module_source(module, path, repository=root)
-    if source.digest != digest:
+    file_path = root / path
+    if not file_path.is_file():
+        raise InputError(f"{path}: not a regular file")
+    with file_path.open("rb") as handle:
+        raw = handle.read() if max_bytes is None else handle.read(max_bytes + 1)
+    if max_bytes is not None and len(raw) > max_bytes:
+        raise InputError(f"{path} exceeds the maximum of {max_bytes} bytes.")
+    captured_digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+    if captured_digest != digest:
         raise InputError(
-            f"{path} no longer matches the activation record ({digest} recorded, {source.digest} now)."
+            f"{path} no longer matches the activation record ({digest} recorded, {captured_digest} now)."
         )
+    source = parse_module_bytes(module, path, raw)
     headers = module_ontology_headers(source)
     if len(headers) != 1 or set(source.graph.objects(headers[0], OWL.versionIRI)) != {
         version

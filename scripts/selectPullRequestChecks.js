@@ -361,6 +361,7 @@ export const CHECK_INPUTS = {
   ],
   product_tests: [
     ...COMMON_INPUTS,
+    "policy/activation.ttl",
     "docs/uml",
     ".github/workflows/verify-universal-ontology-mcp-distribution.yml",
     ":(glob)src/**/*.js",

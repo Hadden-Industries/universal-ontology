@@ -509,9 +509,11 @@ function assertQualifiedWorker(workerText) {
     .sort();
   // The evidence projection uses three literal SKOS/RDFS annotation IRIs.
   // The direct reader derives the version prefix from the matched namespace.
+  // Reviewed startup identity adds rdf:type, owl:Ontology and owl:versionIRI
+  // as local RDF term expressions; the qualified inventory contains 235 lines.
   if (
     calculateSha256(expressions.join("\n")) !==
-    "f2005c0a442e8ec5218d5aadb561eb1210ffb4977c551514656e526f05a2e1cb"
+    "274001ddba1bf1a89d11d84645f132acf8c014fcf269bd8d60427a2560e826c9"
   )
     throw new Error(
       "Parser worker URL expressions differ from the qualified inventory.",

@@ -253,21 +253,13 @@ export async function createFileOntologyWorkspace({
           parsingMode: mode ?? parsingMode,
           bindings,
           requireComplete,
-          expectedSourceDigest: options.reviewedDocument?.digest,
+          reviewedDocument: options.reviewedDocument,
           format: format ?? (actual === selected ? initialFormat : undefined),
         },
         options.signal,
       );
       if (closed || options.signal?.aborted)
         throw new OntologyQueryError("QUERY_CANCELLED");
-      if (
-        options.reviewedDocument &&
-        info.versionIri !== options.reviewedDocument.activeVersionIri
-      )
-        throw new OntologyQueryError("ONTOLOGY_DOCUMENT_REFUSED", {
-          message:
-            "Captured version differs from the reviewed active ontology.",
-        });
       freezeJsonValueDeeply(info);
       const existing = [...views.values()].find(
         (v) =>

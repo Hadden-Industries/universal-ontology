@@ -95,6 +95,134 @@ def seed_mcp_package_identity(repository_root: Path) -> None:
 
 
 class RepositoryActiveCoreSetupTests(unittest.TestCase):
+    def test_help_and_explicit_artifacts_work_without_rdf_dependencies(self):
+        help_result = subprocess.run(
+            [
+                sys.executable,
+                "-S",
+                str(SCRIPTS_DIRECTORY / "set_up_mcp_servers.py"),
+                "--help",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(help_result.returncode, 0, help_result.stderr)
+        script = """
+import json,sys
+sys.path.insert(0,sys.argv[1])
+import set_up_mcp_servers as setup
+print(json.dumps([setup.universal_ontology_mcp_query_artifact_arguments(query_artifact_source_kind=mode) for mode in ('http','file-system')]))
+"""
+        result = subprocess.run(
+            [sys.executable, "-S", "-c", script, str(SCRIPTS_DIRECTORY)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            json.loads(result.stdout)[1],
+            [
+                "--query-artifact-source=file-system",
+                "--query-artifact-root-directory=query-artifacts/v1",
+            ],
+        )
+
+    def test_direct_setup_reports_missing_locked_rdf_prerequisite(self):
+        script = """
+import sys
+sys.path.insert(0,sys.argv[1])
+import set_up_mcp_servers as setup
+try:
+    setup.read_repository_active_core(__import__('pathlib').Path(sys.argv[2]))
+except setup.SetupError as error:
+    print(error)
+else:
+    raise AssertionError('direct setup requires RDF dependencies')
+"""
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-S",
+                "-c",
+                script,
+                str(SCRIPTS_DIRECTORY),
+                str(REPOSITORY_ROOT),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("npm run set-up:development", result.stdout)
+
+    def test_reviewed_digest_is_checked_before_constructing_the_rdf_graph(self):
+        from ontology_policy import snapshots
+
+        with tempfile.TemporaryDirectory() as scratch:
+            repo = Path(scratch)
+            path, raw, _digest = seed_active_core(repo)
+            path.write_bytes(raw + b"\n<!-- unreviewed bytes -->")
+            with mock.patch.object(
+                snapshots, "parse_module_bytes", wraps=snapshots.parse_module_bytes
+            ) as parse:
+                with self.assertRaisesRegex(
+                    set_up_mcp_servers.SetupError,
+                    "no longer matches the activation record",
+                ):
+                    set_up_mcp_servers.read_repository_active_core(repo)
+                parse.assert_not_called()
+
+    def test_initial_core_capture_reads_at_most_the_mcp_bound_plus_one(self):
+        from ontology_policy import snapshots
+
+        with tempfile.TemporaryDirectory() as scratch:
+            repo = Path(scratch)
+            path, _raw, _digest = seed_active_core(repo)
+            maximum = 32 * 1024 * 1024
+            with path.open("wb") as handle:
+                handle.truncate(maximum + 4096)
+            reads = []
+            real_open = Path.open
+
+            class CaptureReader:
+                def __init__(self, stream):
+                    self.stream = stream
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_error):
+                    self.stream.close()
+
+                def read(self, size=-1):
+                    reads.append(size)
+                    return self.stream.read(size)
+
+            def observe_open(observed, mode="r", *args, **kwargs):
+                stream = real_open(observed, mode, *args, **kwargs)
+                return (
+                    CaptureReader(stream)
+                    if observed == path and mode == "rb"
+                    else stream
+                )
+
+            with (
+                mock.patch.object(
+                    Path, "open", autospec=True, side_effect=observe_open
+                ),
+                mock.patch.object(
+                    snapshots, "parse_module_bytes", wraps=snapshots.parse_module_bytes
+                ) as parse,
+            ):
+                with self.assertRaisesRegex(
+                    set_up_mcp_servers.SetupError, "exceeds.*33554432"
+                ):
+                    set_up_mcp_servers.read_repository_active_core(repo)
+                parse.assert_not_called()
+            self.assertEqual(reads, [maximum + 1])
+
     def test_direct_readiness_requires_exact_digest_and_version_from_same_capture(self):
         for fault in (None, "digest", "version", "missing digest", "missing version"):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as scratch:

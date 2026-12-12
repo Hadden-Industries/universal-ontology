@@ -86,7 +86,7 @@ export async function captureOntologyFile({
   bindings = [],
   remainingSourceBytes = maxBytes,
   requireComplete = false,
-  expectedSourceDigest,
+  reviewedDocument,
 }) {
   let remaining = Math.min(maxBytes, remainingSourceBytes);
   async function capture(path, authority, hint) {
@@ -104,8 +104,8 @@ export async function captureOntologyFile({
       throw new OntologyQueryError("DATASET_LIMIT_EXCEEDED");
     const source = await capture(path, root, format);
     if (
-      expectedSourceDigest &&
-      `sha256:${sha256(source.bytes)}` !== expectedSourceDigest
+      reviewedDocument &&
+      `sha256:${sha256(source.bytes)}` !== reviewedDocument.digest
     )
       throw new OntologyQueryError("ONTOLOGY_DOCUMENT_REFUSED", {
         message: "Captured bytes differ from the reviewed active ontology.",
@@ -124,7 +124,13 @@ export async function captureOntologyFile({
         }
       },
     }));
-    return { ...source, parsingMode, imports, requireComplete };
+    return {
+      ...source,
+      parsingMode,
+      imports,
+      requireComplete,
+      reviewedDocument,
+    };
   } catch (error) {
     if (error instanceof OntologyQueryError) throw error;
     throw new OntologyQueryError("ONTOLOGY_SOURCE_UNAVAILABLE");
