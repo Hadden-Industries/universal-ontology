@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { generateOntologyQueryIndexes } from "../../scripts/generateOntologyQueryIndexes.js";
 import { readLocalOntologyMcpServerConfiguration } from "../../packages/universal-ontology-mcp-server/scripts/runLocalOntologyMcpServer.js";
 import { createWebsiteConfig } from "../../scripts/build/createWebsiteConfig.js";
+import { build, resolveConfig } from "vite";
 
 let root;
 beforeEach(async () => {
@@ -77,6 +78,98 @@ test("an existing directory alias cannot route local output inside public dist",
     }),
   ).rejects.toThrow(/public.*(?:output|tree)|(?:output|tree).*public/iu);
   expect(await readdir(join(root, "dist"))).toEqual([]);
+});
+
+test.each(["query-artifacts/v1", "dist/query/v1"])(
+  "reverse public alias refuses local publication to %s",
+  async (destination) => {
+    await mkdir(join(root, "dist"));
+    await mkdir(join(root, "query-artifacts/v1"), { recursive: true });
+    const sentinel = Buffer.from("retained local discovery");
+    await writeFile(join(root, "query-artifacts/v1/catalog.json"), sentinel);
+    await symlink(
+      join(root, "query-artifacts"),
+      join(root, "dist/query"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    await expect(
+      generateOntologyQueryIndexes({
+        repositoryRoot: root,
+        sourceDirectory: join(root, "src"),
+        outputDirectory: join(root, destination),
+        workerCount: 1,
+      }),
+    ).rejects.toThrow(/public.*tree/iu);
+    expect(
+      await readFile(join(root, "query-artifacts/v1/catalog.json")),
+    ).toEqual(sentinel);
+    expect(await readdir(join(root, "query-artifacts/v1"))).toEqual([
+      "catalog.json",
+    ]);
+  },
+);
+
+test.each(["src/query-artifacts/v1", "source-alias/query-artifacts/v1"])(
+  "local publication refuses authored website input tree %s",
+  async (destination) => {
+    await symlink(
+      join(root, "src"),
+      join(root, "source-alias"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    await expect(
+      generateOntologyQueryIndexes({
+        repositoryRoot: root,
+        sourceDirectory: join(root, "src"),
+        outputDirectory: join(root, destination),
+        workerCount: 1,
+      }),
+    ).rejects.toThrow(/website source tree/iu);
+    await expect(
+      readdir(join(root, "src/query-artifacts")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
+
+test("Vite refuses its final relative outDir override before output preparation", async () => {
+  const localRoot = join(root, "query-artifacts/v1");
+  await mkdir(localRoot, { recursive: true });
+  await writeFile(join(localRoot, "catalog.json"), "retained discovery");
+  const config = await createWebsiteConfig({
+    command: "build",
+    mode: "production",
+    repositoryDirectory: root,
+  });
+  await expect(
+    resolveConfig(
+      {
+        ...config,
+        configFile: false,
+        build: {
+          ...config.build,
+          outDir: "../query-artifacts/v1",
+          emptyOutDir: true,
+        },
+      },
+      "build",
+      "production",
+    ),
+  ).rejects.toThrow(/local query artifact tree/iu);
+  await expect(
+    build({
+      ...config,
+      configFile: false,
+      logLevel: "silent",
+      build: {
+        ...config.build,
+        outDir: "../query-artifacts/v1",
+        emptyOutDir: true,
+      },
+    }),
+  ).rejects.toThrow(/local query artifact tree/iu);
+  expect(await readFile(join(localRoot, "catalog.json"), "utf8")).toBe(
+    "retained discovery",
+  );
 });
 
 test.each([

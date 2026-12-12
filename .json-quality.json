@@ -1,6 +1,6 @@
 {
   "capacityLimits": {
-    "maxTotalSourceBytes": 536870912
+    "maxTotalSourceBytes": 671088640
   },
   "runtimeControls": {
     "maxCheckTimeMs": 300000,

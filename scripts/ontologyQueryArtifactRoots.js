@@ -36,9 +36,16 @@ async function assertSeparateTrees(
   protectedDirectory,
   message,
 ) {
+  const lexicalOutput = resolve(outputDirectory);
+  const lexicalProtected = resolve(protectedDirectory);
+  if (
+    contains(lexicalProtected, lexicalOutput) ||
+    contains(lexicalOutput, lexicalProtected)
+  )
+    throw new Error(message);
   const [output, protectedRoot] = await Promise.all([
-    resolveExistingAncestor(resolve(outputDirectory)),
-    resolveExistingAncestor(resolve(protectedDirectory)),
+    resolveExistingAncestor(lexicalOutput),
+    resolveExistingAncestor(lexicalProtected),
   ]);
   if (contains(protectedRoot, output) || contains(output, protectedRoot))
     throw new Error(message);
@@ -57,6 +64,19 @@ export async function assertLocalOntologyQueryDestination({
     outputDirectory,
     resolve(root, "dist"),
     "Local query output must be separate from the public dist tree.",
+  );
+  // Aliases can originate below dist as well as at the local output. Preserve
+  // the public query coordinates even when either directory resolves elsewhere.
+  for (const publicQueryPath of ["dist/query", "dist/query/v1"])
+    await assertSeparateTrees(
+      outputDirectory,
+      resolve(root, publicQueryPath),
+      "Local query output must be separate from the public dist tree.",
+    );
+  await assertSeparateTrees(
+    outputDirectory,
+    resolve(root, "src"),
+    "Local query output must be separate from the website source tree.",
   );
 }
 

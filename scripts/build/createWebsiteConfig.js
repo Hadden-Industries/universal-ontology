@@ -30,19 +30,21 @@ export async function createWebsiteConfig({
   requireEmptyOutput = false,
   onSourceInventory,
 }) {
-  await assertPublicOntologyOutputDestination({
-    outputDirectory,
-    repositoryRoot: repositoryDirectory,
-  });
-  if (
-    requireEmptyOutput &&
-    ((await realpath(outputDirectory)) !== resolve(outputDirectory) ||
-      (await readdir(outputDirectory)).length)
-  ) {
-    throw new Error(
-      "The release build requires an empty, unlinked output directory.",
-    );
+  async function assertOutputDirectory(directory) {
+    await assertPublicOntologyOutputDestination({
+      outputDirectory: directory,
+      repositoryRoot: repositoryDirectory,
+    });
+    if (
+      requireEmptyOutput &&
+      ((await realpath(directory)) !== resolve(directory) ||
+        (await readdir(directory)).length)
+    )
+      throw new Error(
+        "The release build requires an empty, unlinked output directory.",
+      );
   }
+  await assertOutputDirectory(outputDirectory);
   const inventory = await inventorySourceTree({ sourceDirectory });
   const staticAssets = [
     ...inventory.staticAssets,
@@ -104,6 +106,18 @@ export async function createWebsiteConfig({
       },
     },
     plugins: [
+      {
+        name: "universal-ontology-query-output-isolation",
+        enforce: "pre",
+        async configResolved(config) {
+          // Vite merges CLI overrides after this factory returns. Its final
+          // outDir is relative to the resolved root and must be checked before
+          // Vite prepares or clears any output directory.
+          await assertOutputDirectory(
+            resolve(config.root, config.build.outDir),
+          );
+        },
+      },
       globalHeadPlugin({ partialPath: headPartialPath }),
       ontologyAssetsPlugin({
         ontologySources: inventory.ontologySources,

@@ -189,3 +189,31 @@ test("ignored local query catalogs keep native generated JSON checks and produce
     f.close();
   }
 });
+
+test("website and ignored local artifacts share the native aggregate admission bound", async () => {
+  const f = fixture();
+  try {
+    const policy = JSON.parse(
+      readFileSync(join(f.directory, ".json-quality.json"), "utf8"),
+    );
+    policy.capacityLimits.maxTotalSourceBytes = 3 * 1024 * 1024;
+    f.put(".json-quality.json", `${JSON.stringify(policy, null, 2)}\n`);
+    f.put(".gitignore", "node_modules/\n/query-artifacts/\n");
+    f.put("authored.json", '{\n  "value": 1\n}\n');
+    const artifact = `${JSON.stringify(
+      { entries: Array.from({ length: 128 }, () => "x".repeat(16384)) },
+      null,
+      2,
+    )}\n`;
+    expect(Buffer.byteLength(artifact)).toBeGreaterThan(2 * 1024 * 1024);
+    expect(Buffer.byteLength(artifact)).toBeLessThan(3 * 1024 * 1024);
+    f.put("dist/query/v1/catalog.json", artifact);
+    expect((await checked(f.directory)).at(-1).contractSatisfied).toBe(true);
+    f.put("query-artifacts/v1/catalog.json", artifact);
+    await expect(checked(f.directory)).rejects.toThrow(
+      /capacity|source.*bytes|admission/iu,
+    );
+  } finally {
+    f.close();
+  }
+});

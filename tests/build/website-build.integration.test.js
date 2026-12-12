@@ -194,11 +194,28 @@ test.each(["local-first", "website-first"])(
     const fixture = await createWebsiteFixture();
     const localRoot = join(fixture.root, "query-artifacts/v1");
     const publicRoot = join(fixture.outputDirectory, "query/v1");
-    const sourceBytes = await readFile(
+    const originalSourceBytes = await readFile(
       new URL(
         "../fixtures/ontology-query/minimal-ontology-release",
         import.meta.url,
       ),
+    );
+    const importIri = "https://example.com/local-only/20260101";
+    const sourceBytes = Buffer.from(
+      originalSourceBytes
+        .toString("utf8")
+        .replace(
+          "<owl:versionIRI",
+          `<owl:imports rdf:resource="${importIri}"/><owl:versionIRI`,
+        ),
+    );
+    expect(sourceBytes).not.toEqual(originalSourceBytes);
+    const dependencyPath = join(fixture.root, "local-only.ttl");
+    await writeFile(
+      dependencyPath,
+      `@prefix owl: <http://www.w3.org/2002/07/owl#> .
+<https://example.com/local-only> a owl:Ontology ; owl:versionIRI <${importIri}> .
+<https://example.com/local-only/LocalConcept> a owl:Class .\n`,
     );
     await put(fixture.sourceDirectory, "universal/core/20260101", sourceBytes);
     const ownershipInventory = {
@@ -219,7 +236,10 @@ test.each(["local-first", "website-first"])(
         outputDirectory: localRoot,
         workerCount: 1,
         ownershipInventory,
-        sourceCatalog: { sha256: "a".repeat(64), bindings: new Map() },
+        sourceCatalog: {
+          sha256: "a".repeat(64),
+          bindings: new Map([[importIri, dependencyPath]]),
+        },
       });
     let server;
     try {
@@ -247,6 +267,22 @@ test.each(["local-first", "website-first"])(
           (release) => release.ownershipPolicySha256 === null,
         ),
       ).toBe(true);
+      const localOnly = localCatalog.releases.find(
+        (release) => release.ontologyIri === "https://example.com/local-only",
+      );
+      expect(localOnly).toBeDefined();
+      expect(
+        publicCatalog.releases.some(
+          (release) => release.ontologyIri === localOnly.ontologyIri,
+        ),
+      ).toBe(false);
+      const localCore = localCatalog.releases.find(
+        (release) => release.ontologyArtifactFamilyId === "universal/core",
+      );
+      expect(localCore.importCoverage.resolved).toEqual([
+        { importIri, snapshotId: localOnly.snapshotId },
+      ]);
+      expect(localCore.importCoverage.unresolved).toEqual([]);
       for (const local of localCatalog.releases) {
         const shared = publicCatalog.releases.find(
           (release) =>
@@ -254,7 +290,10 @@ test.each(["local-first", "website-first"])(
               local.ontologyArtifactFamilyId &&
             release.versionTag === local.versionTag,
         );
-        expect(shared).toBeDefined();
+        if (!shared) {
+          expect(local.snapshotId).toBe(localOnly.snapshotId);
+          continue;
+        }
         expect(
           await readFile(join(publicRoot, shared.queryIndexRelativePath)),
         ).toEqual(
@@ -286,6 +325,22 @@ test.each(["local-first", "website-first"])(
           expect(
             result.matches.map((match) => match.ontologyEntity.entityIri),
           ).toContain("https://example.com/ontology/test/Person");
+          const context = await local.getOntologyEntityContext({
+            entityIdentifier: {
+              identifierKind: "entity_iri",
+              identifierValue: "https://example.com/ontology/test/Person",
+            },
+            ontologyReleaseSelection: {
+              selectionKind: "active_publications",
+              ontologyArtifactFamilyIds: ["universal/core"],
+            },
+            graphSelection: "catalogued_imports",
+            depth: 0,
+          });
+          expect(context.snapshotRef.snapshotIds).toContain(
+            localOnly.snapshotId,
+          );
+          expect(context.snapshotRef.snapshotIds).toHaveLength(2);
         } finally {
           await local.close();
         }
@@ -328,6 +383,10 @@ test.each(["local-first", "website-first"])(
         },
       });
       expect(resolved.outcome).toBe("success");
+      expect(resolved.resolutionStatus).toBe("found");
+      expect(
+        resolved.ontologyEntities.map((entity) => entity.entityIri),
+      ).toEqual(["https://example.com/ontology/test/Person"]);
     } finally {
       if (server) await new Promise((resolve) => server.close(resolve));
       await rm(fixture.root, { recursive: true, force: true });

@@ -199,7 +199,9 @@ It inherits the installed package's current schema, Prettier JSON presentation, 
 It adds local Python/agent/workflow boundaries, protected retained/vendor/provenance families and the native presentation contracts of UO, Oxigraph, Jest and npm SPDX producers.
 Tracked JSON remains checked even below an external boundary.
 
-The policy retains the measured 512 MiB aggregate source capacity (`maxTotalSourceBytes`), 300-second check deadline and 4 GiB temporary-storage allowance.
+The policy allows 640 MiB of aggregate JSON source bytes (`maxTotalSourceBytes`), with the existing 300-second check deadline and 4 GiB temporary-storage allowance.
+The 12 December 2026 combined-root measurement counted 395,513,685 bytes in the retained website tree and 178,608,678 bytes of enriched local JSON generated from 164 sources (167 releases).
+Their 574,122,363-byte total exceeds the former 512 MiB allowance; the 128 MiB increase leaves about 97 MB for other checked JSON and corpus growth while keeping a finite shared admission bound.
 Other controls inherit package defaults; resource overrides use the supplier's current names.
 For example, `npm run check:json -- --max-source-bytes 67108864` changes the per-source admission limit.
 
