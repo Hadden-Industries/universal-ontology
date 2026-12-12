@@ -2603,6 +2603,7 @@ class TransactionalHostConfigurationPublicationTests(unittest.TestCase):
             staged = root / "staged.tmp"
             destination.write_bytes(b"original user document")
             staged.write_bytes(b"replacement")
+            original_status = destination.stat()
             interrupt = KeyboardInterrupt()
             native_replace = (
                 set_up_mcp_servers._replace_existing_file_and_retain_displaced_file
@@ -2630,9 +2631,17 @@ class TransactionalHostConfigurationPublicationTests(unittest.TestCase):
             self.assertEqual(len(recovery_paths), 1)
             self.assertEqual(recovery_paths[0].read_bytes(), b"original user document")
             self.assertEqual(destination.read_bytes(), b"replacement")
-            self.assertIn(str(recovery_paths[0]), " ".join(interrupt.__notes__))
-            self.assertIn(str(destination), " ".join(interrupt.__notes__))
-            self.assertIn("preserved recovery backup", " ".join(interrupt.__notes__))
+            notes = " ".join(interrupt.__notes__)
+            self.assertIn(str(recovery_paths[0]), notes)
+            self.assertIn(str(destination), notes)
+            backup_status = recovery_paths[0].lstat()
+            if original_status.st_ino and (
+                original_status.st_dev,
+                original_status.st_ino,
+            ) == (backup_status.st_dev, backup_status.st_ino):
+                self.assertIn("preserved recovery backup", notes)
+            else:
+                self.assertIn("displaced-original identity unverified", notes)
 
     @unittest.skipUnless(
         os.name == "nt", "Windows ReplaceFileW error contract required"
