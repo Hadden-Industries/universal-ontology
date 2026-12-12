@@ -318,7 +318,7 @@ test("the published ISO edition 3 v1 document retains original definition eviden
       `${base}core/v1`,
     ]) {
       const policy = documentProjectionPolicy({
-        ontologyIRI: oxigraph.namedNode(other.slice(0, -2)),
+        ontologyIRI: oxigraph.namedNode(other.slice(0, other.lastIndexOf("/"))),
         versionIRI: oxigraph.namedNode(other),
       });
       expect(policy.interpretation).toBe("unverified_release_metadata");
