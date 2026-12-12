@@ -15,6 +15,7 @@ import {
 } from "./ontologyQueryErrors.js";
 import { createWaiterAwareSharedOperation } from "./createWaiterAwareSharedOperation.js";
 import { createOntologyQueryCatalogSession } from "./createOntologyQueryCatalogSession.js";
+import { selectOntologyCatalogReleases } from "./selectOntologyCatalogReleases.js";
 import {
   DEFAULT_ONTOLOGY_ARTIFACT_FAMILY_IDS,
   OntologyEntityResolutionSuccessSchema,
@@ -63,98 +64,6 @@ function isCancellation(error, signal) {
 function canonicalizeUuidUrn(value) {
   const parsed = UuidUrnSchema.safeParse(value);
   return parsed.success ? value.toLowerCase() : null;
-}
-
-function chooseCatalogReleases(catalog, ontologyReleaseSelection) {
-  const releasesByFamily = new Map();
-
-  for (const release of catalog.releases) {
-    const familyReleases =
-      releasesByFamily.get(release.ontologyArtifactFamilyId) ?? [];
-    familyReleases.push(release);
-    releasesByFamily.set(release.ontologyArtifactFamilyId, familyReleases);
-  }
-
-  const selection = ontologyReleaseSelection ?? {
-    selectionKind: "latest_stable_releases",
-    ontologyArtifactFamilyIds: DEFAULT_ONTOLOGY_ARTIFACT_FAMILY_IDS,
-  };
-  const selectedReleases = [];
-  const selectedReleaseKeys = new Set();
-
-  function appendSelectedRelease(release) {
-    const key = `${release.ontologyArtifactFamilyId}\u0000${release.versionTag}\u0000${release.queryIndexSha256}`;
-
-    // Repeated caller references are idempotent. Retaining the first
-    // occurrence preserves caller order without loading or reporting an
-    // immutable release more than once.
-    if (!selectedReleaseKeys.has(key)) {
-      selectedReleaseKeys.add(key);
-      selectedReleases.push(release);
-    }
-  }
-
-  if (selection.selectionKind !== "specified_releases") {
-    const requestedFamilyIds =
-      selection.ontologyArtifactFamilyIds ??
-      DEFAULT_ONTOLOGY_ARTIFACT_FAMILY_IDS;
-
-    for (const familyId of requestedFamilyIds) {
-      const familyReleases = releasesByFamily.get(familyId);
-
-      if (!familyReleases) {
-        throw new OntologyQueryError("UNKNOWN_ONTOLOGY_ARTIFACT_FAMILY", {
-          message: `Ontology artifact family "${familyId}" is not cataloged.`,
-        });
-      }
-
-      const stableRelease = familyReleases.find((release) =>
-        selection.selectionKind === "active_publications"
-          ? release.activePublication
-          : release.latestStableRelease,
-      );
-
-      if (!stableRelease) {
-        throw new OntologyQueryError("UNKNOWN_ONTOLOGY_RELEASE", {
-          message:
-            `Ontology artifact family "${familyId}" has no cataloged ` +
-            "latest stable release.",
-        });
-      }
-
-      appendSelectedRelease(stableRelease);
-    }
-  } else {
-    for (const requestedRelease of selection.ontologyReleases) {
-      const familyReleases = releasesByFamily.get(
-        requestedRelease.ontologyArtifactFamilyId,
-      );
-
-      if (!familyReleases) {
-        throw new OntologyQueryError("UNKNOWN_ONTOLOGY_ARTIFACT_FAMILY", {
-          message:
-            `Ontology artifact family "${requestedRelease.ontologyArtifactFamilyId}" ` +
-            "is not cataloged.",
-        });
-      }
-
-      const selectedRelease = familyReleases.find(
-        ({ versionTag }) => versionTag === requestedRelease.versionTag,
-      );
-
-      if (!selectedRelease) {
-        throw new OntologyQueryError("UNKNOWN_ONTOLOGY_RELEASE", {
-          message:
-            `Ontology release "${requestedRelease.ontologyArtifactFamilyId}/` +
-            `${requestedRelease.versionTag}" is not cataloged.`,
-        });
-      }
-
-      appendSelectedRelease(selectedRelease);
-    }
-  }
-
-  return selectedReleases;
 }
 
 function verifyEmbeddedReleaseIdentity(catalogRelease, queryIndex) {
@@ -607,9 +516,10 @@ export function createOntologyQueryModule({
     const catalog =
       catalogSession.current ?? (await catalogSession.load(signal));
     throwIfCancelled(signal);
-    const catalogReleases = chooseCatalogReleases(
-      catalog.document,
+    const catalogReleases = selectOntologyCatalogReleases(
+      catalog.document.releases,
       ontologyReleaseSelection,
+      DEFAULT_ONTOLOGY_ARTIFACT_FAMILY_IDS,
     );
     const runtimeIndexes = await Promise.all(
       catalogReleases.map((release) => loadRuntimeIndex(release, signal)),

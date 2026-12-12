@@ -359,6 +359,88 @@ test("retains a working snapshot across regeneration and a new reader process bo
   }
 }, 20000);
 
+test("validates every explicit release request before reading indexes or datasets", async () => {
+  const { july, ontologyQueryArtifactRepository } =
+    await createSwitchableCatalogs();
+  const catalog = JSON.parse(july);
+  catalog.releases[0].ownershipPolicySha256 = "a".repeat(64);
+  let resourceReads = 0;
+  const query = createNodeOntologyQueryModule({
+    ontologyQueryArtifactRepository: {
+      ...ontologyQueryArtifactRepository,
+      async readOntologyQueryCatalog() {
+        return serializeOntologyQueryArtifact(catalog);
+      },
+      async readOntologyReleaseQueryIndex(options) {
+        resourceReads += 1;
+        return ontologyQueryArtifactRepository.readOntologyReleaseQueryIndex(
+          options,
+        );
+      },
+      async readOntologyDataset(options) {
+        resourceReads += 1;
+        return ontologyQueryArtifactRepository.readOntologyDataset(options);
+      },
+    },
+  });
+  try {
+    const invalidSelections = [
+      ...[
+        ["universal/core", "unknown/no"],
+        ["unknown/no", "universal/core"],
+      ].map((ontologyArtifactFamilyIds) => [
+        { ...coreSelection, ontologyArtifactFamilyIds },
+        "UNKNOWN_ONTOLOGY_ARTIFACT_FAMILY",
+      ]),
+      [
+        {
+          selectionKind: "specified_releases",
+          ontologyReleases: ["20260714", "20260715"].map((versionTag) => ({
+            ontologyArtifactFamilyId: "universal/core",
+            versionTag,
+          })),
+        },
+        "UNKNOWN_ONTOLOGY_RELEASE",
+      ],
+      [
+        {
+          ...coreSelection,
+          selectionKind: "active_publications",
+        },
+        "UNKNOWN_ONTOLOGY_RELEASE",
+      ],
+    ];
+    for (const [ontologyReleaseSelection, errorCode] of invalidSelections) {
+      await expect(
+        query.searchOntologyEntities({
+          queryText: "Person",
+          ontologyReleaseSelection,
+          graphSelection: "source_graph",
+        }),
+      ).rejects.toMatchObject({ errorCode });
+      await expect(
+        query.resolveOntologyEntity({
+          ...personResolution,
+          ontologyReleaseSelection,
+        }),
+      ).rejects.toMatchObject({ errorCode });
+    }
+    expect(resourceReads).toBe(0);
+    const result = await query.searchOntologyEntities({
+      queryText: "Person",
+      ontologyReleaseSelection: {
+        ...coreSelection,
+        ontologyArtifactFamilyIds: ["universal/core", "universal/core"],
+      },
+      graphSelection: "source_graph",
+    });
+    expect(result.resolvedOntologyReleases).toHaveLength(1);
+    expect(resourceReads).toBe(2);
+  } finally {
+    await query.close();
+  }
+});
+
 test("pins a filesystem snapshot and rejects mixing it with fresh graph selection", async () => {
   const root = await mkdtemp(join(tmpdir(), "uo-context-module-"));
   let query;
@@ -426,7 +508,7 @@ test("pins a filesystem snapshot and rejects mixing it with fresh graph selectio
       definitionSourceStatus: "no_recorded_source",
       ontologyReleaseSelection: {
         selectionKind: "latest_stable_releases",
-        ontologyArtifactFamilyIds: ["universal/core", "universal/unused"],
+        ontologyArtifactFamilyIds: ["universal/core", "universal/core"],
       },
       graphSelection: "source_graph",
       maximumResultCount: 1,
@@ -439,7 +521,7 @@ test("pins a filesystem snapshot and rejects mixing it with fresh graph selectio
       definitionSourceStatus: "no_recorded_source",
       ontologyReleaseSelection: reverseObjectMembers({
         selectionKind: "latest_stable_releases",
-        ontologyArtifactFamilyIds: ["universal/core", "universal/unused"],
+        ontologyArtifactFamilyIds: ["universal/core", "universal/core"],
       }),
       graphSelection: "source_graph",
       maximumResultCount: 1,
@@ -449,10 +531,6 @@ test("pins a filesystem snapshot and rejects mixing it with fresh graph selectio
       page.matches[0].ontologyEntity.entityIri,
     );
     for (const selection of [
-      {
-        selectionKind: "latest_stable_releases",
-        ontologyArtifactFamilyIds: ["universal/unused", "universal/core"],
-      },
       {
         selectionKind: "latest_stable_releases",
         ontologyArtifactFamilyIds: ["universal/core"],

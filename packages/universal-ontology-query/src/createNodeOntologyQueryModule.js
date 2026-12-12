@@ -7,6 +7,7 @@ import {
 } from "universal-ontology-projection-policy";
 import { createOntologyQueryModule } from "./createOntologyQueryModule.js";
 import { createOntologyQueryCatalogSession } from "./createOntologyQueryCatalogSession.js";
+import { selectOntologyCatalogReleases } from "./selectOntologyCatalogReleases.js";
 import { createOntologyStoreExecution } from "./createOntologyStoreExecution.js";
 import {
   GetOntologyEntityContextInputSchema,
@@ -68,27 +69,10 @@ export function createNodeOntologyQueryModule(options) {
     if (requestedId)
       root = releases.find(({ snapshotId }) => snapshotId === requestedId);
     else {
-      const selection = input.ontologyReleaseSelection;
-      let candidates = releases.filter((release) =>
-        selection?.selectionKind === "active_publications"
-          ? release.activePublication
-          : release.latestStableRelease,
+      const candidates = selectOntologyCatalogReleases(
+        releases,
+        input.ontologyReleaseSelection,
       );
-      if (selection?.selectionKind === "specified_releases")
-        candidates = releases.filter((release) =>
-          selection.ontologyReleases.some(
-            (ref) =>
-              ref.ontologyArtifactFamilyId ===
-                release.ontologyArtifactFamilyId &&
-              ref.versionTag === release.versionTag,
-          ),
-        );
-      else if (selection?.ontologyArtifactFamilyIds)
-        candidates = candidates.filter(({ ontologyArtifactFamilyId }) =>
-          selection.ontologyArtifactFamilyIds.includes(
-            ontologyArtifactFamilyId,
-          ),
-        );
       if (candidates.length !== 1)
         throw new OntologyQueryError("UNKNOWN_ONTOLOGY_RELEASE", {
           message: `Choose exactly one root ontology. Available roots: ${candidates
