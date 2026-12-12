@@ -73,7 +73,12 @@ def require_coherent_import_pins(sources: list[ModuleSource]) -> None:
                     raise ContextError(
                         f"{source.locator}: owl:imports requires an IRI target."
                     )
-                parts = urlsplit(str(target))
+                try:
+                    parts = urlsplit(str(target))
+                except ValueError as error:
+                    raise ContextError(
+                        f"{source.locator}: owl:imports {target} is not a valid IRI target."
+                    ) from error
                 iri = urlunsplit(
                     (parts.scheme, parts.netloc, parts.path.removesuffix("/"), "", "")
                 )

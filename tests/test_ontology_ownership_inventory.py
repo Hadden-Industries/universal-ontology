@@ -16,6 +16,89 @@ OWNERSHIP_BRIDGE = (
 
 
 class OntologyOwnershipInventoryTests(unittest.TestCase):
+    def test_active_rechecks_are_bounded_and_preserve_the_public_projection(self):
+        # This real Node -> Python integration belongs to the Node-backed
+        # Python family, whose CI job provisions the repository environment.
+        script = """
+            import fileSystem from 'node:fs';
+            import { syncBuiltinESMExports } from 'node:module';
+            import { cp, mkdir, readFile, stat, symlink, writeFile } from 'node:fs/promises';
+            import { dirname, join } from 'node:path';
+            import assert from 'node:assert/strict';
+            const repository = process.argv[2];
+            const root = process.argv[3];
+            let observedPath;
+            let observedBytes = 0;
+            const originalReadStream = fileSystem.createReadStream;
+            fileSystem.createReadStream = (path, options) => {
+                const stream = originalReadStream(path, options);
+                if (path !== observedPath) return stream;
+                return { async *[Symbol.asyncIterator]() {
+                    for await (const chunk of stream) {
+                        observedBytes += chunk.byteLength;
+                        yield chunk;
+                    }
+                }};
+            };
+            syncBuiltinESMExports();
+            const { readOntologyOwnershipInventory } = await import(process.argv[1]);
+            await mkdir(join(root, 'scripts'));
+            await mkdir(join(root, 'policy'));
+            await cp(join(repository, 'scripts/ontology_policy'),
+                     join(root, 'scripts/ontology_policy'), {recursive: true});
+            await cp(join(repository, 'scripts/ontology_run_purpose.py'),
+                     join(root, 'scripts/ontology_run_purpose.py'));
+            await cp(join(repository, 'policy/activation.ttl'), join(root, 'policy/activation.ttl'));
+            for (const relativePath of [
+                'src/universal/core/20260912', 'src/universal/extended/20260912',
+                'src/universal/reference-data/20260912', 'src/iso/31073/ed-1/20260912',
+                'src/iso-iec/11179/-3/ed-4/20260912',
+            ]) {
+                await mkdir(dirname(join(root, relativePath)), {recursive: true});
+                await cp(join(repository, relativePath), join(root, relativePath));
+            }
+            await symlink(join(repository, '.venv'), join(root, '.venv'),
+                          process.platform === 'win32' ? 'junction' : 'dir');
+            const inventory = await readOntologyOwnershipInventory(root);
+            await inventory.assertUnchanged();
+            const active = inventory.modules.find(module => module.workingPath === 'core/universal-core.owl');
+            assert.ok(active);
+            assert.deepEqual(Object.keys(active).sort(), [
+                'activeArtifactPath', 'activeContentDigest', 'ontologyIri', 'ownedNamespaces', 'workingPath',
+            ]);
+            observedPath = join(root, active.activeArtifactPath);
+            const captured = await readFile(observedPath);
+            assert.ok(captured.byteLength < 32 * 1024 * 1024);
+            await writeFile(observedPath, Buffer.alloc(32 * 1024 * 1024, 0x20));
+            assert.equal((await stat(observedPath)).size, 32 * 1024 * 1024);
+            await assert.rejects(inventory.assertUnchanged(), /Active artifact changed during generation/);
+            assert.ok(observedBytes <= captured.byteLength + 1,
+                      `Consumed ${observedBytes} bytes; captured bound is ${captured.byteLength + 1}`);
+            await writeFile(observedPath, captured.subarray(0, -1));
+            await assert.rejects(inventory.assertUnchanged(), /Active artifact changed during generation/);
+            const sameLengthMutation = Buffer.from(captured);
+            sameLengthMutation[0] = (sameLengthMutation[0] + 1) % 256;
+            await writeFile(observedPath, sameLengthMutation);
+            await assert.rejects(inventory.assertUnchanged(), /Active artifact changed during generation/);
+        """
+        with tempfile.TemporaryDirectory(prefix="uo-bounded-ownership-") as directory:
+            result = subprocess.run(
+                [
+                    "node",
+                    "--input-type=module",
+                    "--eval",
+                    script,
+                    OWNERSHIP_BRIDGE.as_uri(),
+                    str(REPOSITORY_ROOT),
+                    directory,
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=40,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_change_and_context_dependencies_have_no_local_import_cycle(self):
         directory = REPOSITORY_ROOT / "scripts" / "ontology_policy"
         for module, prohibited in (

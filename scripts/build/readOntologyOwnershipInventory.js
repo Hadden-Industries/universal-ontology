@@ -15,13 +15,23 @@ const ownershipInputs = [
 ];
 
 async function assertActiveArtifactsUnchanged(repositoryRoot, modules) {
-  for (const { activeArtifactPath, activeContentDigest } of modules) {
+  for (const [module, activeContentByteLength] of modules) {
+    const { activeArtifactPath, activeContentDigest } = module;
     const hash = createHash("sha256");
+    let byteLength = 0;
+    // The inclusive end reads at most one byte beyond the captured snapshot,
+    // detecting growth without hashing an unbounded replacement or append.
     for await (const chunk of createReadStream(
       join(repositoryRoot, activeArtifactPath),
-    ))
+      { start: 0, end: activeContentByteLength },
+    )) {
+      byteLength += chunk.byteLength;
       hash.update(chunk);
-    if (`sha256:${hash.digest("hex")}` !== activeContentDigest)
+    }
+    if (
+      byteLength !== activeContentByteLength ||
+      `sha256:${hash.digest("hex")}` !== activeContentDigest
+    )
       throw new Error(
         `Active artifact changed during generation: ${activeArtifactPath}`,
       );
@@ -59,7 +69,7 @@ export async function readOntologyOwnershipInventory(repositoryRoot) {
     "inventory = []",
     "for module in load_owned_modules():",
     "    active = read_activated_module(module)",
-    "    inventory.append(dict(ontologyIri=str(module.ontology_iri), ownedNamespaces=list(module.owned_namespaces), workingPath=module.working_path, activeArtifactPath=active.locator, activeContentDigest=active.digest))",
+    "    inventory.append([dict(ontologyIri=str(module.ontology_iri), ownedNamespaces=list(module.owned_namespaces), workingPath=module.working_path, activeArtifactPath=active.locator, activeContentDigest=active.digest), len(active.raw)])",
     "print(json.dumps(inventory))",
   ].join("\n");
   const { stdout } = await promisify(execFile)(
@@ -73,8 +83,10 @@ export async function readOntologyOwnershipInventory(repositoryRoot) {
       maxBuffer: 65536,
     },
   );
+  // Capture length is private recheck evidence, not a catalog projection field.
+  const capturedModules = JSON.parse(stdout);
   const modules = Object.freeze(
-    JSON.parse(stdout).map((module) =>
+    capturedModules.map(([module]) =>
       Object.freeze({
         ...module,
         ownedNamespaces: Object.freeze(module.ownedNamespaces),
@@ -87,7 +99,7 @@ export async function readOntologyOwnershipInventory(repositoryRoot) {
     async assertUnchanged() {
       if ((await ownershipIdentity(repositoryRoot)) !== sha256)
         throw new Error("Ownership policy changed during generation.");
-      await assertActiveArtifactsUnchanged(repositoryRoot, modules);
+      await assertActiveArtifactsUnchanged(repositoryRoot, capturedModules);
     },
   };
   await inventory.assertUnchanged();

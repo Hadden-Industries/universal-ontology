@@ -2,11 +2,14 @@
 
 import dataclasses
 import hashlib
+import io
 import subprocess
 import sys
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPOSITORY_ROOT / "scripts"))
@@ -17,6 +20,7 @@ from ontology_policy.cli import (  # noqa: E402
     assemble_sources,
     draft_passes,
     module_for_path,
+    run_policy_validation,
 )
 from ontology_policy.context import ContextError, require_coherent_import_pins  # noqa: E402
 from ontology_policy.modules import PolicyDefinitionError, load_owned_modules  # noqa: E402
@@ -52,6 +56,43 @@ def run_command(*arguments, cwd=REPOSITORY_ROOT):
 class SourceAssemblyTest(unittest.TestCase):
     def setUp(self):
         self.modules = load_owned_modules()
+
+    def malformed_import_source(self):
+        extended = next(
+            module for module in self.modules if module.label == "Universal Extended"
+        )
+        raw = f"""@prefix owl: <http://www.w3.org/2002/07/owl#> .
+<{extended.ontology_iri}> a owl:Ontology ; owl:imports <https://[bad]/a> .
+""".encode()
+        return parse_module_bytes(extended, "malformed-import.ttl", raw, "turtle")
+
+    def test_malformed_import_url_is_a_context_error_with_source_and_target(self):
+        source = self.malformed_import_source()
+        with self.assertRaises(ContextError) as raised:
+            require_coherent_import_pins([source])
+        self.assertIn("malformed-import.ttl", str(raised.exception))
+        self.assertIn("https://[bad]/a", str(raised.exception))
+
+    def test_malformed_import_url_keeps_cli_error_status_two(self):
+        source = self.malformed_import_source()
+        errors = io.StringIO()
+        with (
+            TemporaryDirectory() as scratch,
+            redirect_stderr(errors),
+            patch("ontology_policy.cli.assemble_sources", return_value=[source]),
+            patch("ontology_policy.cli.assemble_comparisons", return_value={}),
+        ):
+            status = run_policy_validation(
+                RunPurpose.LATEST_ACTIVE,
+                [],
+                stream=io.StringIO(),
+                report_directory=Path(scratch),
+            )
+            self.assertEqual(list(Path(scratch).iterdir()), [])
+        self.assertEqual(status, 2)
+        self.assertIn("ContextError", errors.getvalue())
+        self.assertIn("malformed-import.ttl", errors.getvalue())
+        self.assertIn("https://[bad]/a", errors.getvalue())
 
     def test_working_and_dated_paths_map_to_their_module_but_full_artifacts_do_not(
         self,
