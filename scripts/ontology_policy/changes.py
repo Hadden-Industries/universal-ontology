@@ -11,7 +11,6 @@ policy; the obligation they trigger lives in SHACL.
 from __future__ import annotations
 
 from enum import Enum
-from itertools import chain
 
 from rdflib import OWL, BNode, Graph, URIRef
 from rdflib.compare import isomorphic
@@ -89,7 +88,7 @@ def deleted_subject_referrers(
     source: ModuleSource,
     deleted: set[URIRef],
     named_owned: set[URIRef],
-    named_axiom_sources: dict[URIRef, set[URIRef]],
+    named_axiom_sources: dict[URIRef, set[URIRef | BNode]],
 ):
     """Yield surviving owned focus nodes whose rooted structure refers to a deletion.
 
@@ -100,8 +99,10 @@ def deleted_subject_referrers(
     current corpus because a module can assert facts about another owner's
     entity; anonymous ownership remains local to this source. An axiom's
     annotated source is a terminal result, not another attachment to traverse.
-    Named axiom attachments can be asserted in another current document;
-    anonymous attachments are resolved only within this source's graph.
+    Named axiom attachments can be asserted in another current document; their
+    indexed sources are already qualified against the attachment's ownership,
+    including original anonymous identities. Local anonymous attachments remain
+    within this source's graph. Neither attachment step is traversed further.
     """
     if not deleted:
         return
@@ -132,11 +133,9 @@ def deleted_subject_referrers(
                 pending.extend(graph.subjects(None, subject))
             # Axiom annotations belong to their annotated source even when
             # that source has no outgoing link to the axiom node itself.
-            for root in chain(
-                graph.objects(subject, OWL.annotatedSource),
-                named_axiom_sources.get(subject, ())
-                if isinstance(subject, URIRef)
-                else (),
-            ):
+            for root in graph.objects(subject, OWL.annotatedSource):
                 if is_owned(root):
+                    yield root, gone
+            if isinstance(subject, URIRef):
+                for root in named_axiom_sources.get(subject, ()):
                     yield root, gone

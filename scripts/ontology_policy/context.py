@@ -9,7 +9,7 @@ from __future__ import annotations
 from urllib.parse import urlsplit, urlunsplit
 
 from ontology_run_purpose import RunPurpose
-from rdflib import OWL, RDF, Graph, Literal, URIRef
+from rdflib import OWL, RDF, BNode, Graph, Literal, URIRef
 
 from .changes import ChangeKind, classify_changes, deleted_subject_referrers
 from .namespaces import UOC, UOP
@@ -128,6 +128,7 @@ def build_validation_graph(
     context.add((run, RDF.type, UOC.Run))
     context.add((run, UOC.purpose, purpose.iri))
     deleted = set()
+    owned_by_module = {}
     for source in sources:
         module = source.module
         context.add((run, UOC.module, module.iri))
@@ -139,7 +140,8 @@ def build_validation_graph(
             context.add((module.iri, UOC.isoNaming, Literal(True)))
         context.add((module.iri, UOC.sourceDigest, Literal(source.digest)))
         context.add((module.iri, UOC.sourceLocator, Literal(source.locator)))
-        for subject in owned_subjects(source):
+        owned_by_module[module.iri] = owned_subjects(source)
+        for subject in owned_by_module[module.iri]:
             context.add((subject, UOC.ownedBy, module.iri))
         previous = comparisons.get(module.iri)
         if previous is None:
@@ -179,12 +181,20 @@ def build_validation_graph(
         for subject in context.subjects(UOC.ownedBy, None)
         if isinstance(subject, URIRef)
     }
-    named_axiom_sources: dict[URIRef, set[URIRef]] = {}
+    named_axiom_sources: dict[URIRef, set[URIRef | BNode]] = {}
     for source in sources:
+        local_owned = owned_by_module[source.module.iri]
         for axiom, annotated_source in source.graph.subject_objects(
             OWL.annotatedSource
         ):
-            if isinstance(axiom, URIRef) and isinstance(annotated_source, URIRef):
+            # Only the named axiom crosses document boundaries. Anonymous
+            # sources retain the identity and ownership of this attachment's
+            # document; unrelated anonymous IDs never acquire global ownership.
+            if isinstance(axiom, URIRef) and (
+                annotated_source in named_owned
+                or isinstance(annotated_source, BNode)
+                and annotated_source in local_owned
+            ):
                 named_axiom_sources.setdefault(axiom, set()).add(annotated_source)
     for source in sources:
         for referrer, gone in deleted_subject_referrers(

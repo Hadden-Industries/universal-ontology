@@ -271,6 +271,75 @@ ext:SecondAxiom a owl:Axiom ; owl:annotatedSource ext:FirstAxiom ;
                     direct,
                 )
 
+    def test_cross_document_named_axiom_retains_its_owned_anonymous_terminal_source(
+        self,
+    ):
+        core_body = """
+core:Retained a owl:Class .
+ext:Outer rdfs:seeAlso core:Deleted .
+ext:UnownedOuter rdfs:seeAlso core:Deleted .
+_:inner a owl:Axiom ; owl:annotatedSource <https://foreign.example/Subject> ;
+    rdfs:seeAlso core:Deleted ; schema:position "unowned Core blank" .
+"""
+        current_core = source(CORE_MODULE, core_body, "cross-axiom-core.ttl")
+        previous_core = source(
+            CORE_MODULE, core_body + "core:Deleted a owl:Class .", "previous-core.ttl"
+        )
+        extended = source(
+            EXTENDED_MODULE,
+            """
+ext:Unrelated a owl:Class .
+_:inner a owl:Axiom ; owl:annotatedSource ext:Unrelated ;
+    schema:position "owned invalid position" .
+ext:Outer a owl:Axiom ; owl:annotatedSource _:inner .
+_:unowned a owl:Axiom ; owl:annotatedSource <https://foreign.example/Subject> ;
+    schema:position "unowned Extended blank" .
+ext:UnownedOuter a owl:Axiom ; owl:annotatedSource _:unowned .
+""",
+            "cross-axiom-extended.ttl",
+        )
+        inner = extended.graph.value(URIRef(EXTENDED + "Outer"), OWL.annotatedSource)
+        unowned = extended.graph.value(
+            URIRef(EXTENDED + "UnownedOuter"), OWL.annotatedSource
+        )
+        core_blank = next(
+            current_core.graph.subjects(
+                OWL.annotatedSource, URIRef("https://foreign.example/Subject")
+            )
+        )
+        self.assertIsInstance(inner, BNode)
+        self.assertNotEqual(
+            core_blank,
+            inner,
+            "identical local labels in different documents remain independent",
+        )
+        self.comparisons = {
+            CORE_MODULE.iri: previous_core,
+            EXTENDED_MODULE.iri: extended,
+        }
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                self.sources = (
+                    [extended, current_core] if reverse else [current_core, extended]
+                )
+                outcome = self.validate()
+                self.assertIn(
+                    ("EP-AXIOM-POSITION", inner.n3()),
+                    result_pairs(extract_results(outcome.results_graph, self.policy)),
+                )
+                self.assertEqual(outcome.status, 1)
+                self.assertEqual(
+                    result_pairs(outcome.results), {("EP-AXIOM-POSITION", inner.n3())}
+                )
+                self.assertFalse(outcome.qualifies)
+                _, context = build_validation_graph(
+                    self.sources, RunPurpose.CRITICAL_FIX, self.comparisons
+                )
+                self.assertIn((inner, UOC.ownedBy, EXTENDED_MODULE.iri), context)
+                self.assertIn((inner, UOC.refersToDeleted, DELETED), context)
+                for unrelated in (core_blank, unowned, URIRef(EXTENDED + "Unrelated")):
+                    self.assertNotIn((unrelated, UOC.refersToDeleted, DELETED), context)
+
     def test_scoped_run_retains_exact_survivors_and_native_report_in_both_module_orders(
         self,
     ):
