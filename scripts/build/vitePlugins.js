@@ -161,7 +161,12 @@ export function ontologyAssetsPlugin({
   fullOntologyContext,
   publicationContext,
 }) {
-  const invocations = new WeakMap();
+  const reservations = new WeakMap();
+  const currentCycle = (environment) => reservations.get(environment)?.cycle;
+  function createCycle() {
+    const { promise: settled, resolve: settle } = Promise.withResolvers();
+    return { writesCompleted: false, settled, settle };
+  }
   async function finish(invocation) {
     if (!invocation || invocation.closed || invocation.uncertain) return;
     if (invocation.finishing) return invocation.finishing;
@@ -189,7 +194,7 @@ export function ontologyAssetsPlugin({
           throw custodyRecoveryError(invocation.primaryError, error);
         throw error;
       }
-    })();
+    })().finally(() => invocation.settle());
     return invocation.finishing;
   }
   return {
@@ -198,14 +203,15 @@ export function ontologyAssetsPlugin({
       order: "post",
       handler() {
         if (!publicationContext && !fullOntologyContext) return;
-        const prior = invocations.get(this.environment);
-        if (prior && !prior.closed)
+        if (reservations.has(this.environment))
           throw new Error(
             "Website build environment is reserved by an unfinished invocation. Wait for its verified close, or use a fresh builder after an interrupted preparation.",
           );
         // Rolldown runs options before constructing a build. A refusal here
         // receives no contender buildEnd/close callbacks sharing this environment.
-        invocations.set(this.environment, { writesCompleted: false });
+        reservations.set(this.environment, {
+          watchMode: Boolean(this.meta?.watchMode),
+        });
       },
     },
     transformIndexHtml: {
@@ -222,7 +228,7 @@ export function ontologyAssetsPlugin({
               // environment's HTML generation hook; dev has no build receipt.
               createOntologyXmiDownloadBindings(
                 context.bundle
-                  ? invocations.get(this.environment)?.receipt
+                  ? currentCycle(this.environment)?.receipt
                   : undefined,
               ),
             ).replaceAll("<", "\\u003c"),
@@ -235,26 +241,39 @@ export function ontologyAssetsPlugin({
       order: "pre",
       sequential: true,
       async handler() {
-        const invocation =
-          publicationContext || fullOntologyContext
-            ? invocations.get(this.environment)
-            : { writesCompleted: false };
-        if (!invocation)
+        let reservation = reservations.get(this.environment);
+        if (!publicationContext && !fullOntologyContext) {
+          reservation = { watchMode: false };
+          reservations.set(this.environment, reservation);
+        } else if (!reservation) {
           throw new Error(
             "Website generation requires its native options reservation.",
           );
-        if (!publicationContext && !fullOntologyContext)
-          invocations.set(this.environment, invocation);
+        }
+        while (reservation.watchMode && reservation.cycle) {
+          const previous = reservation.cycle;
+          // A watcher receives options once, then starts multiple cycles.
+          // Its next cycle waits for any in-flight close of the preceding one.
+          await previous.settled;
+          if (reservation.cycle !== previous) continue;
+          if (!previous.closed)
+            throw new Error(
+              "The preceding website watch cycle has unverified custody. Inspect its retained evidence before starting a fresh watcher.",
+            );
+          reservation.cycle = undefined;
+        }
+        const invocation = (reservation.cycle ??= createCycle());
+        invocation.writesCompleted = false;
         try {
           if (publicationContext) {
             await assertWebsiteSourceOutputSeparation(publicationContext);
-            invocation.publication = await beginOntologyQueryPublication({
+            invocation.publication ??= await beginOntologyQueryPublication({
               producer: "website",
               ...publicationContext,
             });
           }
           if (fullOntologyContext)
-            invocation.fullState =
+            invocation.fullState ??=
               await beginFullOntologyBuild(fullOntologyContext);
           const assets = await createOntologyBuildAssets({
             ontologySources,
@@ -282,14 +301,14 @@ export function ontologyAssetsPlugin({
       },
     },
     async buildEnd(error) {
-      const invocation = invocations.get(this.environment);
+      const invocation = currentCycle(this.environment);
       if (error && invocation) {
         invocation.primaryError ??= error;
         await finish(invocation);
       }
     },
     renderError(error) {
-      const invocation = invocations.get(this.environment);
+      const invocation = currentCycle(this.environment);
       if (invocation) invocation.primaryError ??= error;
     },
     // Vite calls close even when bundle.write fails. This ordered sentinel runs
@@ -298,7 +317,7 @@ export function ontologyAssetsPlugin({
       order: "post",
       sequential: true,
       handler() {
-        const invocation = invocations.get(this.environment);
+        const invocation = currentCycle(this.environment);
         if (invocation) invocation.writesCompleted = true;
       },
     },
@@ -306,11 +325,13 @@ export function ontologyAssetsPlugin({
       order: "post",
       sequential: true,
       async handler() {
-        const invocation = invocations.get(this.environment);
-        if (!invocation || invocation.closed || invocation.uncertain) return;
+        const reservation = reservations.get(this.environment);
+        if (!reservation) return;
+        const invocation = reservation.cycle;
+        if (invocation?.uncertain) return;
         let finalizationError;
         if (
-          invocation.fullState &&
+          invocation?.fullState &&
           invocation.writesCompleted &&
           !invocation.primaryError
         ) {
@@ -325,8 +346,19 @@ export function ontologyAssetsPlugin({
           }
         }
         await finish(invocation);
+        // A failed buildEnd may already have completed durable cleanup.
+        // Keep the reservation until its own close callback reaches this point.
+        if (!reservation.watchMode) reservations.delete(this.environment);
         if (finalizationError) throw finalizationError;
       },
+    },
+    closeWatcher() {
+      const reservation = reservations.get(this.environment);
+      if (
+        reservation?.watchMode &&
+        (!reservation.cycle || reservation.cycle.closed)
+      )
+        reservations.delete(this.environment);
     },
   };
 }

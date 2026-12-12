@@ -427,6 +427,174 @@ await writeFile(resultPath,JSON.stringify({ownerStatus:owner.status,contenderSta
   }
 }, 30000);
 
+test("an ordinary failed build keeps its reservation until its actual close", async () => {
+  const { root, settings } = await fixture();
+  const runner = join(root, "failed-close.mjs");
+  await writeFile(
+    runner,
+    `
+import {createBuilder} from ${JSON.stringify(import.meta.resolve("vite"))};
+import {createWebsiteConfig} from ${JSON.stringify(new URL("../../scripts/build/createWebsiteConfig.js", import.meta.url).href)};
+import {writeFile,readdir} from "node:fs/promises";
+const config=await createWebsiteConfig(${JSON.stringify(settings)});
+let entered,unblock,admitted,releaseOptions;
+const ready=new Promise(r=>entered=r),gate=new Promise(r=>unblock=r);
+const admission=new Promise(r=>admitted=r),optionsGate=new Promise(r=>releaseOptions=r);
+let starts=0,options=0;
+config.plugins.push({name:"fixture-failed-close",
+options:{order:"post",async handler(){if(++options===2){admitted();await optionsGate;}}},
+buildStart:{order:"post",sequential:true,handler(){if(++starts===1)throw Error("original failed cycle");}},
+buildEnd:{order:"post",sequential:true,async handler(error){if(error&&starts===1){entered();await gate;}}}});
+const builder=await createBuilder({...config,configFile:false,logLevel:"silent"});
+const first=builder.build(builder.environments.client);first.catch(()=>{});
+await ready;
+const second=builder.build(builder.environments.client);second.catch(()=>{});
+// Either reservation refusal settles the contender, or the late options
+// observer proves it was incorrectly admitted before the old close callback.
+await Promise.race([admission,second.then(()=>{},()=>{})]);unblock();
+const [owner]=await Promise.allSettled([first]);releaseOptions();
+const [contender]=await Promise.allSettled([second]);
+let retry;
+if(contender.status==="rejected")[retry]=await Promise.allSettled([builder.build(builder.environments.client)]);
+const controls=await readdir(${JSON.stringify(join(root, ".sdlc/runtime/ontology-query-publications"))});
+await writeFile(${JSON.stringify(join(root, "failed-result.json"))},JSON.stringify({owner:owner.status,message:owner.reason?.message,contender:contender.status,retry:retry?.status,starts,active:controls.filter(n=>n.endsWith(".active")).length}));
+`,
+  );
+  try {
+    await promisify(execFile)(process.execPath, [runner], {
+      cwd: root,
+      timeout: 25000,
+      windowsHide: true,
+    });
+    const result = JSON.parse(
+      await readFile(join(root, "failed-result.json"), "utf8"),
+    );
+    expect(result.owner).toBe("rejected");
+    expect(result.message).toContain("original failed cycle");
+    expect(result.contender).toBe("rejected");
+    expect(result.retry).toBe("fulfilled");
+    expect(result.starts).toBe(2);
+    expect(result.active).toBe(0);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30000);
+
+test("native watch reserves its environment across successful, failed and recovered cycles", async () => {
+  const { root, settings } = await fixture();
+  const runner = join(root, "watch.mjs");
+  await writeFile(
+    runner,
+    `
+import {createBuilder} from ${JSON.stringify(import.meta.resolve("vite"))};
+import {createWebsiteConfig} from ${JSON.stringify(new URL("../../scripts/build/createWebsiteConfig.js", import.meta.url).href)};
+import {writeFile,readFile,readdir} from "node:fs/promises";
+const settings=${JSON.stringify(settings)};
+const config=await createWebsiteConfig(settings);
+const page=settings.sourceDirectory+"/ontology.html",original=await readFile(page,"utf8");
+let starts=0,closes=0,errors=0,options=0,watchMode,firstClosing=false,overlap=false,unblock;
+const errorMessages=[];
+const trace=[];
+const gate=new Promise(r=>unblock=r);
+let finished,failed;const done=new Promise((r,j)=>{finished=r;failed=j;});
+config.plugins.unshift({name:"fixture-watch-arrival",buildStart:{order:"pre",sequential:true,handler(){if(firstClosing)overlap=true;}}});
+config.plugins.push({name:"fixture-watch-lifecycle",
+options(){options++;watchMode=this.meta.watchMode;},
+buildStart:{order:"post",sequential:true,handler(){starts++;trace.push("start:"+starts);if(firstClosing)throw Error("next writer entered before prior finalization");if(starts===3)throw Error("original failed watch cycle");}},
+buildEnd(error){trace.push("buildEnd:"+starts+":"+(error?.message??"ok"));},
+closeBundle:{order:"pre",sequential:true,async handler(){trace.push("close-pre:"+starts);if(closes===0){firstClosing=true;await gate;firstClosing=false;}}}});
+config.plugins.push({name:"fixture-watch-settled",closeBundle:{order:"post",sequential:true,async handler(){closes++;trace.push("close-post:"+starts);}}});
+const builder=await createBuilder({...config,configFile:false,logLevel:"silent",build:{...config.build,watch:{buildDelay:20}}});
+const watcher=await builder.build(builder.environments.client);
+let ends=0;
+watcher.on("event",async event=>{
+ trace.push(event.code+":"+starts);
+ if(event.code==="BUNDLE_END"){
+  ends++;
+  if(ends===1){writeFile(page,original.replace("Fixture</body>","Changed</body>")).catch(failed);setTimeout(unblock,250);}
+  else if(ends===2){await writeFile(page,original.replace("Fixture</body>","Fail next</body>"));}
+  else if(ends===3){while(closes<4)await new Promise(r=>setTimeout(r,10));finished();}
+ }
+ if(event.code==="ERROR"){errors++;errorMessages.push(event.error.message);if(errors===1)writeFile(page,original.replace("Fixture</body>","Recovered</body>")).catch(failed);else failed(event.error);}
+});
+let timeout;
+try{await Promise.race([done,new Promise((_,j)=>{timeout=setTimeout(()=>j(Error("watch recovery timeout")),12000);})]);}
+finally{clearTimeout(timeout);unblock();await watcher.close();}
+const controls=await readdir(settings.repositoryDirectory+"/.sdlc/runtime/ontology-query-publications");
+const reports=await readdir(settings.repositoryDirectory+"/.sdlc/runtime/policy-reports");
+let receipt;
+try{receipt=JSON.parse(await readFile(settings.repositoryDirectory+"/.sdlc/runtime/policy-reports/full-ontology-build.json","utf8"));}catch(error){if(error.code!=="ENOENT")throw error;}
+await writeFile(${JSON.stringify(join(root, "watch-result.json"))},JSON.stringify({starts,closes,errors,errorMessages,trace,options,watchMode,overlap,outputs:receipt?.outputs.length,active:controls.filter(n=>n.endsWith(".active")).length,locks:reports.filter(n=>n.endsWith(".lock")).length}));
+`,
+  );
+  try {
+    await promisify(execFile)(process.execPath, [runner], {
+      cwd: root,
+      timeout: 22000,
+      windowsHide: true,
+    });
+    const result = JSON.parse(
+      await readFile(join(root, "watch-result.json"), "utf8"),
+    );
+    expect(result).toMatchObject({
+      starts: 4,
+      closes: 4,
+      errors: 1,
+      options: 1,
+      watchMode: true,
+      overlap: true,
+      outputs: 4,
+      active: 0,
+      locks: 0,
+    });
+    expect(result.errorMessages[0]).toContain("original failed watch cycle");
+    expect(
+      result.trace.some(
+        (entry) =>
+          entry.startsWith("buildEnd:3:") &&
+          entry.includes("original failed watch cycle"),
+      ),
+    ).toBe(true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 25000);
+
+test("a watch cycle can recover after a verified abort without a close callback", async () => {
+  const { root, settings } = await fixture();
+  const config = await createWebsiteConfig(settings);
+  const owner = { ...context(), meta: { watchMode: true } };
+  const primary = new Error("failed watch cycle without a close result");
+  try {
+    await start(config, owner);
+    await hooks(config, "buildEnd", owner, primary);
+    expect(await activeCount(root)).toBe(0);
+    expect(release.mock.calls[0][1]).toBe(primary);
+    // Watch options runs only once. The reservation survives between cycles,
+    // including ERROR events that provide no result for the adapter to close.
+    await expect(hooks(config, "options", owner, {})).rejects.toThrow(
+      /reserved/u,
+    );
+    await hooks(config, "buildStart", owner);
+    await hooks(config, "buildEnd", owner);
+    await write(config, owner);
+    await hooks(config, "closeBundle", owner);
+    expect(await activeCount(root)).toBe(0);
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(2);
+    expect(release.mock.calls[1][1]).toBeUndefined();
+    await expect(hooks(config, "options", owner, {})).rejects.toThrow(
+      /reserved/u,
+    );
+    await hooks(config, "closeWatcher", owner);
+    await hooks(config, "options", owner, {});
+    await hooks(config, "closeWatcher", owner);
+  } finally {
+    await cleanupOwners();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 20000);
+
 test("an interrupted native options reservation fails closed without durable custody and a fresh builder can recover", async () => {
   const { root, settings } = await fixture();
   const runner = join(root, "interrupted-options.mjs");
