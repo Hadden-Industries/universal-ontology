@@ -1663,6 +1663,252 @@ class TransactionalHostConfigurationPublicationTests(unittest.TestCase):
             self.assertIn(str(recovery_paths[0]), " ".join(interrupt.__notes__))
             self.assertIn(str(destination), " ".join(interrupt.__notes__))
 
+    @unittest.skipUnless(
+        os.name == "nt", "Windows ReplaceFileW error contract required"
+    )
+    def test_native_replacefile_1177_retains_the_renamed_original_despite_cleanup_denial(
+        self,
+    ):
+        import ctypes
+
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            destination = root / "host.json"
+            staged = root / "staged.tmp"
+            destination.write_bytes(b"original user document")
+            staged.write_bytes(b"replacement")
+            displaced_paths = []
+            real_unlink = Path.unlink
+
+            def partial_native_failure(replaced, replacement, backup, *_arguments):
+                self.assertEqual(Path(replaced), destination)
+                self.assertEqual(Path(replacement), staged)
+                displaced_paths.append(Path(backup))
+                # Microsoft documents 1177 as original renamed to the supplied
+                # backup, replacement still at its own name, BOOL result zero.
+                os.replace(destination, backup)
+                return 0
+
+            def deny_staged_cleanup(path, *, missing_ok=False):
+                if path == staged:
+                    raise PermissionError("staged cleanup denied")
+                return real_unlink(path, missing_ok=missing_ok)
+
+            native_api = mock.Mock()
+            native_api.ReplaceFileW.side_effect = partial_native_failure
+            with (
+                mock.patch.object(ctypes, "WinDLL", return_value=native_api),
+                mock.patch.object(ctypes, "get_last_error", return_value=1177),
+                mock.patch.object(
+                    Path, "unlink", autospec=True, side_effect=deny_staged_cleanup
+                ),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                with self.assertRaises(set_up_mcp_servers.SetupError) as raised:
+                    set_up_mcp_servers._activate_staged_file_replacements(
+                        root,
+                        [(destination, staged)],
+                        expected_destination_bytes_by_path={
+                            destination: b"original user document"
+                        },
+                    )
+            self.assertEqual(raised.exception.__cause__.winerror, 1177)
+            self.assertFalse(destination.exists())
+            self.assertEqual(len(displaced_paths), 1)
+            self.assertEqual(displaced_paths[0].read_bytes(), b"original user document")
+            self.assertEqual(staged.read_bytes(), b"replacement")
+            self.assertIn(str(displaced_paths[0]), str(raised.exception))
+
+    def test_unacknowledged_native_success_preserves_the_displaced_original(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            destination, staged = root / "host.json", root / "staged.tmp"
+            destination.write_bytes(b"original user document")
+            staged.write_bytes(b"replacement")
+            native_replace = (
+                set_up_mcp_servers._replace_existing_file_and_retain_displaced_file
+            )
+            native_error = OSError("replacement acknowledgement unavailable")
+
+            def replace_then_fail(*arguments):
+                native_replace(*arguments)
+                raise native_error
+
+            with mock.patch.object(
+                set_up_mcp_servers,
+                "_replace_existing_file_and_retain_displaced_file",
+                side_effect=replace_then_fail,
+            ):
+                with self.assertRaises(set_up_mcp_servers.SetupError) as raised:
+                    set_up_mcp_servers._activate_staged_file_replacements(
+                        root,
+                        [(destination, staged)],
+                        expected_destination_bytes_by_path={
+                            destination: b"original user document"
+                        },
+                    )
+            self.assertIs(raised.exception.__cause__, native_error)
+            backups = list(root.glob("*.activation.backup"))
+            self.assertEqual(len(backups), 1)
+            self.assertEqual(backups[0].read_bytes(), b"original user document")
+            self.assertEqual(destination.read_bytes(), b"replacement")
+            self.assertIn(str(backups[0]), str(raised.exception))
+
+    def test_rollback_interruption_preserves_all_outstanding_originals(self):
+        for boundary in ("inspection", "restoration"):
+            with (
+                self.subTest(boundary=boundary),
+                tempfile.TemporaryDirectory() as scratch,
+            ):
+                root = Path(scratch)
+                destinations = [root / name for name in ("first", "second", "third")]
+                staged_paths = [
+                    root / f"{name}.tmp" for name in ("first", "second", "third")
+                ]
+                for destination, staged in zip(destinations, staged_paths, strict=True):
+                    destination.write_bytes(destination.name.encode() + b" original")
+                    staged.write_bytes(destination.name.encode() + b" replacement")
+                interrupt = KeyboardInterrupt()
+                primary_error = OSError("third activation failed")
+                activation_failed = False
+                real_replace = os.replace
+                real_read_state = set_up_mcp_servers._read_optional_regular_file_content_and_permission_state
+                real_unlink = Path.unlink
+
+                def fail_activation_or_interrupt_rollback(source, destination):
+                    nonlocal activation_failed
+                    if Path(source) == staged_paths[2]:
+                        activation_failed = True
+                        raise primary_error
+                    if (
+                        boundary == "restoration"
+                        and Path(destination) == destinations[1]
+                        and Path(source).name.endswith(".backup")
+                    ):
+                        raise interrupt
+                    return real_replace(source, destination)
+
+                def interrupt_rollback_inspection(path):
+                    if (
+                        activation_failed
+                        and boundary == "inspection"
+                        and path == destinations[1]
+                    ):
+                        raise interrupt
+                    return real_read_state(path)
+
+                def deny_unconsumed_stage_cleanup(path, *, missing_ok=False):
+                    if path == staged_paths[2]:
+                        raise PermissionError("staged cleanup denied")
+                    return real_unlink(path, missing_ok=missing_ok)
+
+                with (
+                    mock.patch.object(
+                        set_up_mcp_servers.os,
+                        "replace",
+                        side_effect=fail_activation_or_interrupt_rollback,
+                    ),
+                    mock.patch.object(
+                        set_up_mcp_servers,
+                        "_read_optional_regular_file_content_and_permission_state",
+                        side_effect=interrupt_rollback_inspection,
+                    ),
+                    mock.patch.object(
+                        Path,
+                        "unlink",
+                        autospec=True,
+                        side_effect=deny_unconsumed_stage_cleanup,
+                    ),
+                    contextlib.redirect_stderr(io.StringIO()),
+                ):
+                    with self.assertRaises(KeyboardInterrupt) as raised:
+                        set_up_mcp_servers._activate_staged_file_replacements(
+                            root, list(zip(destinations, staged_paths, strict=True))
+                        )
+                self.assertIs(raised.exception, interrupt)
+                self.assertIs(raised.exception.__context__, primary_error)
+                backups = list(root.glob("*.activation.backup"))
+                self.assertEqual(
+                    {path.read_bytes() for path in backups},
+                    {b"first original", b"second original"},
+                )
+                for backup in backups:
+                    self.assertIn(str(backup), " ".join(interrupt.__notes__))
+                self.assertEqual(destinations[0].read_bytes(), b"first replacement")
+                self.assertEqual(destinations[1].read_bytes(), b"second replacement")
+                self.assertEqual(destinations[2].read_bytes(), b"third original")
+
+    def test_warning_write_failure_cannot_mask_outcome_or_skip_later_cleanup(self):
+        for warning_error in (
+            BrokenPipeError("closed pipe"),
+            OSError("full log"),
+            ValueError("closed stream"),
+        ):
+            for primary_error in (None, OSError("preparation failed")):
+                with (
+                    self.subTest(
+                        warning_error=type(warning_error).__name__,
+                        primary=primary_error,
+                    ),
+                    tempfile.TemporaryDirectory() as scratch,
+                ):
+                    root = Path(scratch)
+                    unchanged, changed = root / "unchanged", root / "changed"
+                    first_stage, second_stage = root / "first.tmp", root / "second.tmp"
+                    unchanged.write_bytes(b"unchanged")
+                    first_stage.write_bytes(b"unchanged")
+                    changed.write_bytes(b"old")
+                    second_stage.write_bytes(b"new")
+                    real_unlink = Path.unlink
+                    attempted = []
+
+                    def deny_first_cleanup(path, *, missing_ok=False):
+                        attempted.append(path)
+                        if path == first_stage:
+                            raise PermissionError("retained staged file")
+                        return real_unlink(path, missing_ok=missing_ok)
+
+                    with (
+                        mock.patch.object(
+                            Path,
+                            "unlink",
+                            autospec=True,
+                            side_effect=deny_first_cleanup,
+                        ),
+                        contextlib.redirect_stderr(
+                            mock.Mock(write=mock.Mock(side_effect=warning_error))
+                        ),
+                        mock.patch.object(
+                            set_up_mcp_servers,
+                            "_files_have_identical_bytes",
+                            wraps=set_up_mcp_servers._files_have_identical_bytes,
+                        ) as compare,
+                    ):
+                        if primary_error is not None:
+                            compare.side_effect = primary_error
+                            with self.assertRaises(
+                                set_up_mcp_servers.SetupError
+                            ) as raised:
+                                set_up_mcp_servers._activate_staged_file_replacements(
+                                    root,
+                                    [(unchanged, first_stage), (changed, second_stage)],
+                                )
+                            self.assertIs(raised.exception.__cause__, primary_error)
+                        else:
+                            result = (
+                                set_up_mcp_servers._activate_staged_file_replacements(
+                                    root,
+                                    [(unchanged, first_stage), (changed, second_stage)],
+                                )
+                            )
+                            self.assertEqual(result, [unchanged, changed])
+                    self.assertIn(second_stage, attempted)
+                    self.assertFalse(second_stage.exists())
+                    self.assertEqual(
+                        changed.read_bytes(), b"old" if primary_error else b"new"
+                    )
+                    self.assertEqual(list(root.glob("*.activation.backup")), [])
+
     def test_activation_rollback_and_cleanup_faults_retain_all_diagnostics_and_recovery(
         self,
     ):
