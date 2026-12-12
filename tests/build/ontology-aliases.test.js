@@ -150,6 +150,39 @@ test("preserves external-only imports and refuses absent internal routes", async
   }
 });
 
+test("keeps local entities and reified imports with Unicode, quotes and stable-only routes", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "uo-alias-reified-"));
+  const root = "https://haddenindustries.com/ontology/";
+  const family = "universal/Eve's-café";
+  const resourceValue = `${root}universal/Eve&apos;s-&family;/20260101`;
+  const stable = `<?xml version="1.0"?>
+<!DOCTYPE rdf:RDF [<!ENTITY family "café"><!ENTITY label "keep me">]>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:owl="http://www.w3.org/2002/07/owl#" xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#">
+  <owl:Ontology rdf:about="${root}universal/core/">
+    <owl:imports rdf:ID="firstImport" rdf:resource='${resourceValue}'/>
+    <owl:imports rdf:resource="${root}iso/example/20260101"/>
+    <rdfs:label>&label;</rdfs:label>
+  </owl:Ontology>
+</rdf:RDF>`;
+  const expected = stable
+    .replace(resourceValue, `${root}universal/Eve&apos;s-café/latest-unstable`)
+    .replace(`${root}iso/example/20260101`, `${root}iso/example/latest`);
+  try {
+    const ontologySources = await Promise.all([
+      ontologySource(directory, "universal/core/20260101", stable),
+      ontologySource(directory, `${family}/20260101`, EMPTY_ONTOLOGY),
+      ontologySource(directory, "iso/example/20260101", EMPTY_ONTOLOGY),
+    ]);
+    const aliases = await generateOntologyAliases({ ontologySources });
+    expect(aliases.get("universal/core/latest-unstable").toString("utf8")).toBe(
+      expected,
+    );
+    expect(aliases.get("universal/core/latest").toString("utf8")).toBe(stable);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("preserves a no-import Universal source in both ordinary aliases", async () => {
   const root = await mkdtemp(join(tmpdir(), "uo-empty-unstable-alias-"));
 

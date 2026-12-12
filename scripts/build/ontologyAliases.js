@@ -2,13 +2,13 @@ import { readFile } from "node:fs/promises";
 import { posix } from "node:path";
 import { SaxesParser } from "@rubensworks/saxes";
 import rdfCanonize from "rdf-canonize";
+import { RdfXmlParser } from "rdfxml-streaming-parser";
 import { parseRdfXmlToQuads } from "../rdfXmlToJsonLd.js";
 import {
   PUBLIC_ONTOLOGY_ROOT_IRI,
   DATED_ONTOLOGY_VERSION_PATTERN as DATED_VERSION,
 } from "./ontologyPublication.js";
 
-const ISO_IEC_ED_4_PREFIX = `${PUBLIC_ONTOLOGY_ROOT_IRI}iso-iec/11179/-3/ed-4/`;
 const OWL_NAMESPACE = "http://www.w3.org/2002/07/owl#";
 const RDF_NAMESPACE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const XML_NAMESPACE = "http://www.w3.org/XML/1998/namespace";
@@ -17,9 +17,26 @@ const IMPORT_IRI = `${OWL_NAMESPACE}imports`;
 /** Locate target attribute values in the admitted XML without serializing it. */
 function replaceImportAttributes(source, base, targets) {
   const parser = new SaxesParser({ xmlns: true });
+  const rdfIris = new RdfXmlParser({ validateUri: true });
+  const resolveIri = (value, baseIRI) =>
+    rdfIris.valueToUri(value, { baseIRI }).value;
   const attributes = new Map();
   const elements = [{ base, literal: false, importProperty: false }];
   const spans = [];
+  const reifiedImports = new Map();
+  // Match the RDF/XML parser's local literal entity subset. The RDF reader
+  // has already admitted the document. No external subset is resolved here.
+  parser.on("doctype", (doctype) => {
+    for (const [, name, value] of doctype.matchAll(
+      /<!ENTITY\s+(\S+)\s+["']([^"']+)["']\s*>/gu,
+    ))
+      Object.defineProperty(parser.ENTITIES, name, {
+        value,
+        writable: true,
+        configurable: true,
+        enumerable: true,
+      });
+  });
   parser.on("opentagstart", () => attributes.clear());
   parser.on("attribute", ({ name }) =>
     attributes.set(name, parser.position - 1),
@@ -33,11 +50,14 @@ function replaceImportAttributes(source, base, targets) {
       );
     const xmlBase = get(XML_NAMESPACE, "base");
     const frame = {
-      base: xmlBase ? new URL(xmlBase.value, parent.base).href : parent.base,
+      base: xmlBase ? resolveIri(xmlBase.value, parent.base) : parent.base,
       literal:
         parent.literal || get(RDF_NAMESPACE, "parseType")?.value === "Literal",
       importProperty: uri === OWL_NAMESPACE && local === "imports",
     };
+    const statementId = frame.importProperty && get(RDF_NAMESPACE, "ID");
+    if (statementId)
+      frame.statementIri = resolveIri(`#${statementId.value}`, frame.base);
     elements.push(frame);
     if (frame.literal) return;
     const attribute = frame.importProperty
@@ -47,13 +67,17 @@ function replaceImportAttributes(source, base, targets) {
         : undefined;
     if (!attribute) return;
 
-    const iri = new URL(attribute.value, frame.base).href;
+    const iri = resolveIri(attribute.value, frame.base);
     const replacement = targets.get(iri);
     if (!replacement && iri.startsWith(PUBLIC_ONTOLOGY_ROOT_IRI))
       throw new Error(
         `RDF/XML readers disagree on the ontology import ${iri}.`,
       );
     if (!replacement) return;
+    const statementIri = frame.importProperty
+      ? frame.statementIri
+      : parent.statementIri;
+    if (statementIri) reifiedImports.set(statementIri, { iri, replacement });
 
     // The attribute event follows its closing quote. Validated XML has no
     // intervening raw occurrence of the delimiter, even with entity references.
@@ -65,7 +89,9 @@ function replaceImportAttributes(source, base, targets) {
     spans.push({
       start: opening + 1,
       end,
-      replacement: replacement.replaceAll("&", "&amp;"),
+      replacement: replacement
+        .replaceAll("&", "&amp;")
+        .replaceAll(quote, quote === '"' ? "&quot;" : "&apos;"),
     });
   });
   parser.on("closetag", () => elements.pop());
@@ -79,7 +105,7 @@ function replaceImportAttributes(source, base, targets) {
     endOfPrevious = end;
   }
   parts.push(source.slice(endOfPrevious));
-  return parts.join("");
+  return { xml: parts.join(""), reifiedImports };
 }
 
 async function createUnstableAlias(
@@ -88,10 +114,7 @@ async function createUnstableAlias(
   aliasSources,
   sourcePaths,
 ) {
-  const base = new URL(
-    `${posix.dirname(outputPath)}/`,
-    PUBLIC_ONTOLOGY_ROOT_IRI,
-  ).href;
+  const base = `${PUBLIC_ONTOLOGY_ROOT_IRI}${posix.dirname(outputPath)}/`;
   const parse = (rdfXml) =>
     parseRdfXmlToQuads({
       rdfXml,
@@ -105,40 +128,57 @@ async function createUnstableAlias(
   }).decode(stableBytes);
   const quads = await parse(source);
   const targets = new Map();
-  const expected = quads.map((quad) => {
+  for (const quad of quads) {
     if (
       quad.predicate.value !== IMPORT_IRI ||
       quad.object.termType !== "NamedNode" ||
       !quad.object.value.startsWith(PUBLIC_ONTOLOGY_ROOT_IRI)
     )
-      return quad;
+      continue;
 
     const iri = quad.object.value;
     const path = iri.slice(PUBLIC_ONTOLOGY_ROOT_IRI.length).replace(/\/$/u, "");
-    const suffix = iri.startsWith(ISO_IEC_ED_4_PREFIX)
-      ? "latest"
-      : "latest-unstable";
-    const alias = posix.join(posix.dirname(path), suffix);
+    const directory = posix.dirname(path);
+    const unstableRoute = posix.join(directory, "latest-unstable");
+    const alias = aliasSources.has(unstableRoute)
+      ? unstableRoute
+      : posix.join(directory, "latest");
     if (!sourcePaths.has(path) || !aliasSources.has(alias))
       throw new Error(
         `${outputPath}: missing dated source or alias for ${iri}`,
       );
-    const value = new URL(alias, PUBLIC_ONTOLOGY_ROOT_IRI).href;
-    targets.set(iri, value);
-    return {
-      subject: quad.subject,
-      predicate: quad.predicate,
-      object: { termType: "NamedNode", value },
-      graph: quad.graph,
-    };
-  });
+    targets.set(iri, PUBLIC_ONTOLOGY_ROOT_IRI + alias);
+  }
   // The XML reader must agree with the RDF parser even when the latter saw
   // only foreign imports. This catches disagreement over effective xml:base.
   if (!quads.some(({ predicate }) => predicate.value === IMPORT_IRI))
     return stableBytes;
-  const rewrittenSource = replaceImportAttributes(source, base, targets);
+  const { xml, reifiedImports } = replaceImportAttributes(
+    source,
+    base,
+    targets,
+  );
   if (!targets.size) return stableBytes;
-  const content = Buffer.from(rewrittenSource, "utf8");
+  const expected = quads.map((quad) => {
+    if (quad.object.termType !== "NamedNode") return quad;
+    const reified = reifiedImports.get(quad.subject.value);
+    const replacement =
+      quad.predicate.value === IMPORT_IRI
+        ? targets.get(quad.object.value)
+        : quad.predicate.value === `${RDF_NAMESPACE}object` &&
+            reified?.iri === quad.object.value
+          ? reified.replacement
+          : undefined;
+    return replacement
+      ? {
+          subject: quad.subject,
+          predicate: quad.predicate,
+          object: { termType: "NamedNode", value: replacement },
+          graph: quad.graph,
+        }
+      : quad;
+  });
+  const content = Buffer.from(xml, "utf8");
   const canonicalize = (graph) =>
     rdfCanonize.canonize([...graph], {
       algorithm: "RDFC-1.0",
