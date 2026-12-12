@@ -1356,9 +1356,40 @@ class TransactionalHostConfigurationPublicationTests(unittest.TestCase):
             self.assertIn("confirmed absent", str(raised.exception).lower())
             self.assertIn("restoration", str(raised.exception).lower())
 
+    def test_missing_symlink_privilege_skips_before_any_activation(self):
+        case = self.__class__(
+            "test_dangling_backup_link_cannot_replace_the_live_configuration"
+        )
+        result = unittest.TestResult()
+        native_activate = set_up_mcp_servers._activate_staged_file_replacements
+        with (
+            mock.patch.object(
+                Path,
+                "symlink_to",
+                side_effect=PermissionError("symlink privilege denied"),
+            ),
+            mock.patch.object(
+                set_up_mcp_servers,
+                "_activate_staged_file_replacements",
+                wraps=native_activate,
+            ) as activate,
+        ):
+            case.run(result)
+        self.assertEqual(result.errors, [])
+        self.assertEqual(result.failures, [])
+        self.assertEqual(len(result.skipped), 1)
+        self.assertIn("symlinks are unavailable", result.skipped[0][1])
+        activate.assert_not_called()
+
     def test_dangling_backup_link_cannot_replace_the_live_configuration(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch).resolve()
+            probe = root / "symlink-prerequisite"
+            try:
+                probe.symlink_to(root / "missing-recovery-target")
+            except (OSError, NotImplementedError) as error:
+                self.skipTest(f"Native file symlinks are unavailable: {error}")
+            probe.unlink()
             first, second = root / ".mcp.json", root / "second.json"
             first_stage, second_stage = root / "first.tmp", root / "second.tmp"
             first.write_bytes(b"original user host document")
@@ -1375,10 +1406,7 @@ class TransactionalHostConfigurationPublicationTests(unittest.TestCase):
                 if destination == second:
                     backup = backup_paths[0]
                     backup.unlink()
-                    try:
-                        backup.symlink_to(root / "missing-recovery-target")
-                    except (OSError, NotImplementedError) as error:
-                        self.skipTest(f"Native file symlinks are unavailable: {error}")
+                    backup.symlink_to(root / "missing-recovery-target")
                     self.assertTrue(backup.is_symlink())
                     self.assertFalse(backup.exists())
                     raise primary_error
