@@ -275,7 +275,9 @@ test("retains a working snapshot across regeneration and a new reader process bo
   let first;
   let second;
   try {
-    const sourceFile = join(root, "working.owl");
+    const sourceDirectory = join(root, "authoring");
+    await mkdir(sourceDirectory);
+    const sourceFile = join(sourceDirectory, "working.owl");
     const source = await readFile(
       new URL(
         "../../../tests/fixtures/ontology-query/minimal-ontology-release",
@@ -286,7 +288,7 @@ test("retains a working snapshot across regeneration and a new reader process bo
     await writeFile(sourceFile, source);
     const outputDirectory = join(root, "query");
     const options = {
-      sourceDirectory: root,
+      sourceDirectory,
       repositoryRoot: root,
       sourceFile,
       outputDirectory,

@@ -19,6 +19,11 @@ function pageName(sourceDirectory, htmlPath) {
   return relativePath.slice(0, -".html".length);
 }
 
+/** Bind every website writer to the selected source and output directories.
+ * Custom destinations belong in these arguments. Late Vite root/outDir or
+ * Rolldown dir/file overrides are refused because independently captured copy,
+ * full-ontology and preservation writers must share one publication boundary.
+ */
 export async function createWebsiteConfig({
   command,
   mode,
@@ -113,9 +118,41 @@ export async function createWebsiteConfig({
           // Vite merges CLI overrides after this factory returns. Its final
           // outDir is relative to the resolved root and must be checked before
           // Vite prepares or clears any output directory.
-          await assertOutputDirectory(
-            resolve(config.root, config.build.outDir),
-          );
+          for (const build of [
+            config.build,
+            ...Object.values(config.environments ?? {}).map(
+              (environment) => environment.build,
+            ),
+          ]) {
+            if (!build) continue;
+            const directory = resolve(
+              config.root,
+              build.outDir ?? config.build.outDir,
+            );
+            await assertOutputDirectory(directory);
+            if (
+              resolve(config.root) !== resolve(sourceDirectory) ||
+              directory !== resolve(outputDirectory)
+            )
+              throw new Error(
+                "Unsupported website output override: select sourceDirectory and outputDirectory through createWebsiteConfig.",
+              );
+            // Both names are accepted by Vite's compatibility surface. Check
+            // every array member before its output preparation can clear files.
+            for (const engine of ["rolldownOptions", "rollupOptions"]) {
+              const output = build[engine]?.output;
+              for (const destination of Array.isArray(output)
+                ? output
+                : [output])
+                if (
+                  destination &&
+                  ("dir" in destination || "file" in destination)
+                )
+                  throw new Error(
+                    "Unsupported bundler output dir/file override: select outputDirectory through createWebsiteConfig.",
+                  );
+            }
+          }
         },
       },
       globalHeadPlugin({ partialPath: headPartialPath }),

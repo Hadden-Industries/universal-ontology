@@ -1,5 +1,6 @@
 import {
   link,
+  cp,
   mkdtemp,
   mkdir,
   readFile,
@@ -170,6 +171,225 @@ test("Vite refuses its final relative outDir override before output preparation"
   expect(await readFile(join(localRoot, "catalog.json"), "utf8")).toBe(
     "retained discovery",
   );
+});
+
+test("Vite rejects disjoint late output overrides that bypass its bound asset writers", async () => {
+  const config = await createWebsiteConfig({
+    command: "build",
+    mode: "production",
+    repositoryDirectory: root,
+  });
+  await expect(
+    resolveConfig(
+      {
+        ...config,
+        configFile: false,
+        build: { ...config.build, outDir: "../preview", emptyOutDir: true },
+      },
+      "build",
+      "production",
+    ),
+  ).rejects.toThrow(/output override|bound.*output/iu);
+  await expect(readdir(join(root, "preview"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  await expect(readdir(join(root, "dist"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+});
+
+test.each([
+  { engine: "rolldownOptions", kind: "dir", array: false },
+  { engine: "rolldownOptions", kind: "dir", array: true },
+  { engine: "rolldownOptions", kind: "file", array: true },
+])(
+  "Vite rejects every $engine output $kind override (array: $array)",
+  async ({ engine, kind, array }) => {
+    const localRoot = join(root, "query-artifacts/v1");
+    await mkdir(localRoot, { recursive: true });
+    await writeFile(join(localRoot, "catalog.json"), "retained discovery");
+    const config = await createWebsiteConfig({
+      command: "build",
+      mode: "production",
+      repositoryDirectory: root,
+    });
+    const overridden = {
+      [kind]: kind === "file" ? join(localRoot, "catalog.json") : localRoot,
+    };
+    await expect(
+      resolveConfig(
+        {
+          ...config,
+          configFile: false,
+          build: {
+            ...config.build,
+            emptyOutDir: true,
+            [engine]: {
+              ...config.build.rolldownOptions,
+              output: array
+                ? [{ entryFileNames: "[name].js" }, overridden]
+                : overridden,
+            },
+          },
+        },
+        "build",
+        "production",
+      ),
+    ).rejects.toThrow(/output.*(?:dir|file)|(?:dir|file).*output/iu);
+    expect(await readFile(join(localRoot, "catalog.json"), "utf8")).toBe(
+      "retained discovery",
+    );
+  },
+);
+
+test("dangling public directory aliases refuse first local publication", async () => {
+  await mkdir(join(root, "dist"));
+  await symlink(
+    join(root, "query-artifacts"),
+    join(root, "dist/query"),
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  await expect(
+    generateOntologyQueryIndexes({
+      repositoryRoot: root,
+      sourceDirectory: join(root, "src"),
+      outputDirectory: join(root, "query-artifacts/v1"),
+      workerCount: 1,
+    }),
+  ).rejects.toThrow(/dangling|symbolic|alias/iu);
+  await expect(readdir(join(root, "query-artifacts"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+});
+
+test("a public discovery-file symlink cannot observe local catalog replacement", async () => {
+  const localRoot = join(root, "query-artifacts/v1");
+  await mkdir(localRoot, { recursive: true });
+  await mkdir(join(root, "dist/query/v1"), { recursive: true });
+  await writeFile(join(localRoot, "catalog.json"), "retained local discovery");
+  await symlink(
+    join(localRoot, "catalog.json"),
+    join(root, "dist/query/v1/catalog.json"),
+    "file",
+  );
+  await expect(
+    generateOntologyQueryIndexes({
+      repositoryRoot: root,
+      sourceDirectory: join(root, "src"),
+      outputDirectory: localRoot,
+      workerCount: 1,
+    }),
+  ).rejects.toThrow(/public.*tree/iu);
+  expect(await readFile(join(localRoot, "catalog.json"), "utf8")).toBe(
+    "retained local discovery",
+  );
+  expect(await readdir(localRoot)).toEqual(["catalog.json"]);
+});
+
+test.each([true, false])(
+  "the actual custom source tree is protected (repository root supplied: %s)",
+  async (supplyRoot) => {
+    const sourceDirectory = join(root, "alternate-source");
+    await cp(join(root, "src"), sourceDirectory, { recursive: true });
+    await expect(
+      generateOntologyQueryIndexes({
+        ...(supplyRoot ? { repositoryRoot: root } : {}),
+        sourceDirectory,
+        outputDirectory: join(sourceDirectory, "query-artifacts/v1"),
+        workerCount: 1,
+      }),
+    ).rejects.toThrow(/source tree/iu);
+    await expect(
+      readdir(join(sourceDirectory, "query-artifacts")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
+
+test("per-artifact preflight protects aliases into the actual custom source tree", async () => {
+  const sourceDirectory = join(root, "alternate-source");
+  const outputDirectory = join(root, "custom-artifacts");
+  await cp(join(root, "src"), sourceDirectory, { recursive: true });
+  await mkdir(join(sourceDirectory, "publishable-artifacts"));
+  await mkdir(outputDirectory);
+  await symlink(
+    join(sourceDirectory, "publishable-artifacts"),
+    join(outputDirectory, "releases"),
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  await expect(
+    generateOntologyQueryIndexes({
+      sourceDirectory,
+      outputDirectory,
+      workerCount: 1,
+    }),
+  ).rejects.toThrow(/source tree/iu);
+  expect(await readdir(join(sourceDirectory, "publishable-artifacts"))).toEqual(
+    [],
+  );
+  expect(await readdir(outputDirectory)).toEqual(["releases"]);
+});
+
+test("website destination selection protects working snapshots as well as v1", async () => {
+  const working = join(root, "query-artifacts/working");
+  await mkdir(working, { recursive: true });
+  await writeFile(join(working, "catalog.json"), "retained working discovery");
+  await expect(
+    createWebsiteConfig({
+      command: "build",
+      mode: "production",
+      repositoryDirectory: root,
+      outputDirectory: working,
+    }),
+  ).rejects.toThrow(/local query artifact tree/iu);
+  expect(await readFile(join(working, "catalog.json"), "utf8")).toBe(
+    "retained working discovery",
+  );
+});
+
+test("disjoint custom source and artifact roots remain supported without a repository override", async () => {
+  const sourceDirectory = join(root, "alternate-source");
+  const outputDirectory = join(root, "custom-artifacts");
+  await cp(join(root, "src"), sourceDirectory, { recursive: true });
+  const catalog = await generateOntologyQueryIndexes({
+    sourceDirectory,
+    outputDirectory,
+    workerCount: 1,
+  });
+  expect(catalog.releases).toHaveLength(1);
+  expect(
+    await readFile(join(outputDirectory, "catalog.json"), "utf8"),
+  ).toContain("universal/test");
+  expect(await readdir(sourceDirectory)).toEqual(["universal"]);
+});
+
+test("Vite rejects environment-specific Rolldown destinations before writing", async () => {
+  const config = await createWebsiteConfig({
+    command: "build",
+    mode: "production",
+    repositoryDirectory: root,
+  });
+  await expect(
+    resolveConfig(
+      {
+        ...config,
+        configFile: false,
+        environments: {
+          client: {
+            build: {
+              rolldownOptions: {
+                output: { dir: join(root, "query-artifacts/working") },
+              },
+            },
+          },
+        },
+      },
+      "build",
+      "production",
+    ),
+  ).rejects.toThrow(/output.*(?:dir|file)/iu);
+  await expect(readdir(join(root, "query-artifacts"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
 });
 
 test.each([

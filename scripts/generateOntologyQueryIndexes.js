@@ -89,6 +89,7 @@ export async function generateOntologyQueryIndexes({
   await assertLocalOntologyQueryDestination({
     outputDirectory,
     repositoryRoot,
+    sourceDirectory,
   });
 
   const { ontologySources } = sourceFile
@@ -128,6 +129,7 @@ export async function generateOntologyQueryIndexes({
     await assertLocalOntologyQueryDestination({
       outputDirectory: resolveOutputPath(outputDirectory, relativePath),
       repositoryRoot,
+      sourceDirectory,
     });
 
   // Every immutable object is made durable before catalog publication. A
@@ -181,6 +183,7 @@ async function runFromCommandLine() {
   await assertLocalOntologyQueryDestination({
     outputDirectory,
     repositoryRoot,
+    sourceDirectory,
   });
   const sourceFile = values.source ? resolve(values.source) : undefined;
   if (sourceFile) {

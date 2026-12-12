@@ -6,6 +6,7 @@ import {
   mkdtemp,
   mkdir,
   readFile,
+  rename,
   rm,
   stat,
   utimes,
@@ -394,6 +395,33 @@ test.each(["local-first", "website-first"])(
   },
   60000,
 );
+
+test("factory-selected custom source and output roots keep every website writer together", async () => {
+  const fixture = await createWebsiteFixture();
+  const sourceDirectory = join(fixture.root, "custom-website-sources");
+  const outputDirectory = join(fixture.root, "preview");
+  try {
+    await rename(fixture.sourceDirectory, sourceDirectory);
+    await runViteBuild({ ...fixture, sourceDirectory, outputDirectory });
+    await expectExisting(outputDirectory, [
+      "ontology.html",
+      "ontology.js",
+      "query/v1/catalog.json",
+      "universal/core/20260101",
+      "universal/core/20260101.jsonld",
+      "projection/field-property-history.v1.json",
+    ]);
+    expect(
+      await readFile(join(fixture.outputDirectory, "sentinel.txt"), "utf8"),
+    ).toBe("preserve me");
+    await expectMissing(fixture.outputDirectory, [
+      "query/v1/catalog.json",
+      "ontology.html",
+    ]);
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
 
 async function addFullOntologyFixture(sourceDirectory) {
   const document = (date, imports = "") =>

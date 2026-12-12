@@ -1,4 +1,4 @@
-import { realpath } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
 import {
   basename,
   dirname,
@@ -9,7 +9,8 @@ import {
 } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const LOCAL_ONTOLOGY_QUERY_ARTIFACT_ROOT = "query-artifacts/v1";
+const LOCAL_ONTOLOGY_QUERY_ARTIFACT_DIRECTORY = "query-artifacts";
+export const LOCAL_ONTOLOGY_QUERY_ARTIFACT_ROOT = `${LOCAL_ONTOLOGY_QUERY_ARTIFACT_DIRECTORY}/v1`;
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 
 async function resolveExistingAncestor(path) {
@@ -17,6 +18,20 @@ async function resolveExistingAncestor(path) {
     return await realpath(path);
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
+    let entry;
+    try {
+      entry = await lstat(path);
+    } catch (inspectionError) {
+      if (inspectionError.code !== "ENOENT") throw inspectionError;
+    }
+    // A dangling link is an existing filesystem decision, not a missing path
+    // suffix. Refuse it instead of inventing a physical location beneath its
+    // lexical parent; later mkdir calls could otherwise make the alias live.
+    if (entry?.isSymbolicLink())
+      throw new Error(
+        "Output isolation cannot be established through a dangling path alias.",
+        { cause: error },
+      );
     const parent = dirname(path);
     if (parent === path) throw error;
     return resolve(await resolveExistingAncestor(parent), basename(path));
@@ -59,6 +74,7 @@ async function assertSeparateTrees(
 export async function assertLocalOntologyQueryDestination({
   outputDirectory,
   repositoryRoot: root = repositoryRoot,
+  sourceDirectory = resolve(root, "src"),
 }) {
   await assertSeparateTrees(
     outputDirectory,
@@ -67,7 +83,11 @@ export async function assertLocalOntologyQueryDestination({
   );
   // Aliases can originate below dist as well as at the local output. Preserve
   // the public query coordinates even when either directory resolves elsewhere.
-  for (const publicQueryPath of ["dist/query", "dist/query/v1"])
+  for (const publicQueryPath of [
+    "dist/query",
+    "dist/query/v1",
+    "dist/query/v1/catalog.json",
+  ])
     await assertSeparateTrees(
       outputDirectory,
       resolve(root, publicQueryPath),
@@ -75,7 +95,7 @@ export async function assertLocalOntologyQueryDestination({
     );
   await assertSeparateTrees(
     outputDirectory,
-    resolve(root, "src"),
+    sourceDirectory,
     "Local query output must be separate from the website source tree.",
   );
 }
@@ -87,7 +107,7 @@ export async function assertPublicOntologyOutputDestination({
 }) {
   await assertSeparateTrees(
     outputDirectory,
-    resolve(root, LOCAL_ONTOLOGY_QUERY_ARTIFACT_ROOT),
+    resolve(root, LOCAL_ONTOLOGY_QUERY_ARTIFACT_DIRECTORY),
     "Website output must be separate from the local query artifact tree.",
   );
 }
