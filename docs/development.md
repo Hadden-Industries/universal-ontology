@@ -409,7 +409,9 @@ See the [UML/XMI metadata contract](uml/README.md) for carriers, inverse recover
 `npm run qualify:uml-xmi -- --dependencies DIR --corpus-root DIR --output DIR --existing-output-root dist` checks the eight frozen controls plus changed current outputs with two native reader implementations.
 Add `--acquire` only to download the declared qualification libraries; it does not install into the repository Python environment.
 
-Generation invalidates the previous `full-ontology-build.json` receipt before work starts and seals a new one only after all output bytes are verified.
+Full ontology generation reserves the output and receipt before preparing assets.
+It invalidates the previous `full-ontology-build.json` receipt at output-write admission and seals a new one only after all output bytes are verified.
+Stop older generators before upgrading so they cannot write during the new generator's publication.
 Both normal and forced publication invoke `node scripts/verifyFullOntologyBuild.js --repository . --output dist` without regenerating anything.
 The upload wrapper copies the complete built tree into an isolated candidate, verifies its identity and qualification, and passes that candidate to the existing upload helper.
 

@@ -7,6 +7,7 @@ import { viteStaticCopy } from "vite-plugin-static-copy";
 
 import { createOntologyBuildAssets } from "./ontologyAssets.js";
 import {
+  admitFullOntologyWrites,
   beginFullOntologyBuild,
   checkFullOntologyOutputPaths,
   completeFullOntologyBuild,
@@ -181,7 +182,7 @@ async function prepareWebsite({
       await checkFullOntologyOutputPaths(fullContext, assets.keys());
       // Preparation has generated the assets in memory. Invalidate the old
       // receipt only as this invocation admits the native output writer.
-      publication.fullBuild = await beginFullOntologyBuild(fullContext);
+      await admitFullOntologyWrites(publication.fullBuild);
     }
     return assets;
   }
@@ -242,7 +243,13 @@ async function prepareWebsite({
         : []),
     ],
   };
-  return { config, publicationContext, checkVitePaths, bindStaticTargets };
+  return {
+    config,
+    publicationContext,
+    fullContext,
+    checkVitePaths,
+    bindStaticTargets,
+  };
 }
 
 /** Prepare Vite's development server and its reloadable source assets. */
@@ -335,8 +342,9 @@ export async function buildWebsite({
   });
   let primary;
   try {
+    publication.fullBuild = await beginFullOntologyBuild(website.fullContext);
     const written = await builder.build(environment);
-    if (!publication.fullBuild || !publication.receipt)
+    if (!publication.receipt)
       throw new Error("Website publication did not generate a build receipt.");
     await completeFullOntologyBuild(publication.fullBuild, publication.receipt);
     return { written, base: config.base };

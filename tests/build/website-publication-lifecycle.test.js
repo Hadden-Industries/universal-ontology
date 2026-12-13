@@ -51,7 +51,12 @@ async function fixture() {
 // controls wrap only genuine Vite construction or one native lock deletion.
 async function nativeLifecycleScenario(
   body,
-  { observeVite = false, denyCleanup = false } = {},
+  {
+    observeVite = false,
+    denyCleanup = false,
+    observeReads = false,
+    observeSealing = false,
+  } = {},
 ) {
   const { root, settings } = await fixture();
   const control = join(root, "control.mjs");
@@ -81,8 +86,12 @@ export async function createBuilder(...args){
 export * from "node:fs/promises";
 export {default} from "node:fs/promises";
 import {rm as actual} from "node:fs/promises";
+import {readFile as actualRead} from "node:fs/promises";
+import {rename as actualRename} from "node:fs/promises";
 import {state} from ${JSON.stringify(controlUrl)};
 export async function rm(path,...args){if(state.denyCleanup&&String(path).includes("full-build-")&&String(path).endsWith(".lock")){state.denials=(state.denials??0)+1;throw state.cleanupError;}return actual(path,...args);}
+export async function readFile(path,...args){await state.beforeRead?.(path);return actualRead(path,...args);}
+export async function rename(from,to){await state.beforeRename?.(from,to);return actualRename(from,to);}
 `,
   );
   const runner = join(root, "native-scenario.mjs");
@@ -91,13 +100,16 @@ export async function rm(path,...args){if(state.denyCleanup&&String(path).includ
     `
 import {registerHooks} from "node:module";
 import {writeFile,readFile,readdir} from "node:fs/promises";
+import {createHash} from "node:crypto";
+import {isDeepStrictEqual} from "node:util";
 import {state} from ${JSON.stringify(controlUrl)};
 registerHooks({resolve(specifier,context,next){
  if(${observeVite}&&specifier==="vite")return {url:${JSON.stringify(shimUrl)},shortCircuit:true};
- if(${denyCleanup}&&specifier==="node:fs/promises"&&context.parentURL!==${JSON.stringify(fsShimUrl)})return {url:${JSON.stringify(fsShimUrl)},shortCircuit:true};
+ if(${denyCleanup || observeReads || observeSealing}&&specifier==="node:fs/promises"&&context.parentURL!==${JSON.stringify(fsShimUrl)})return {url:${JSON.stringify(fsShimUrl)},shortCircuit:true};
  return next(specifier,context);
 }});
 const {buildWebsite,createWebsiteDevelopmentConfig}=await import(${JSON.stringify(new URL("../../scripts/build/createWebsiteConfig.js", import.meta.url).href)});
+const {createFullVersions}=await import(${JSON.stringify(new URL("../../scripts/createFullVersions.js", import.meta.url).href)});
 const {build,createServer}=await import(${JSON.stringify(import.meta.resolve("vite"))});
 const {command,...settings}=${JSON.stringify(settings)};
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
@@ -105,6 +117,7 @@ const names=async path=>{try{return await readdir(path);}catch(error){if(error.c
 const custody=async()=>({active:(await names(settings.repositoryDirectory+"/.sdlc/runtime/ontology-query-publications")).filter(n=>n.endsWith(".active")).length,locks:(await names(settings.reportDirectory??settings.repositoryDirectory+"/.sdlc/runtime/policy-reports")).filter(n=>n.endsWith(".lock")).length});
 const receiptPath=()=> (settings.reportDirectory??settings.repositoryDirectory+"/.sdlc/runtime/policy-reports")+"/full-ontology-build.json";
 const receipt=async()=>JSON.parse(await readFile(receiptPath(),"utf8"));
+const inventory=async root=>{const files={};async function visit(directory){for(const entry of await readdir(directory,{withFileTypes:true})){const path=directory+"/"+entry.name;if(entry.isDirectory())await visit(path);else files[path.slice(root.length+1)]=createHash("sha256").update(await readFile(path)).digest("hex");}}await visit(root);return files;};
 let result;
 ${body}
 await writeFile(${JSON.stringify(join(root, "native-result.json"))},JSON.stringify(result));
@@ -146,6 +159,76 @@ result={first:first.outputs.length,second:second.outputs.length,exports:bindings
   ]);
 }, 26000);
 
+test("a real standalone full producer blocks website preparation before any competing source read", async () => {
+  const result = await nativeLifecycleScenario(
+    `
+await buildWebsite(settings);const previous=await readFile(receiptPath(),"utf8");
+const entered=deferred(),release=deferred();let sourceReads=0;
+state.beforeRead=async path=>{if(String(path).startsWith(settings.sourceDirectory)){sourceReads++;if(sourceReads===1){entered.resolve();await release.promise;}}};
+const standalone=createFullVersions(settings);standalone.catch(()=>{});
+await Promise.race([entered.promise,standalone.then(()=>{throw Error("Standalone owner missed preparation gate");},error=>{throw error;})]);
+let message,receiptWhileHeld;try{await buildWebsite(settings);}catch(error){message=error.message;}
+const competingSourceReads=sourceReads-1;
+try{receiptWhileHeld=await readFile(receiptPath(),"utf8");}catch(error){if(error.code!=="ENOENT")throw error;}
+const held=await custody();release.resolve();await standalone;state.beforeRead=undefined;await buildWebsite(settings);
+result={message,competingSourceReads,receiptPreserved:receiptWhileHeld===previous,held,outputs:(await receipt()).outputs.length,...await custody()};
+`,
+    { observeReads: true },
+  );
+  expect(result).toMatchObject({
+    competingSourceReads: 0,
+    receiptPreserved: true,
+    held: { active: 0, locks: 2 },
+    outputs: 4,
+    active: 0,
+    locks: 0,
+  });
+  expect(result.message).toMatch(/lock|ownership|receipt/iu);
+}, 26000);
+
+test("a natural asset preparation rejection preserves the prior receipt bytes and allows a fresh retry", async () => {
+  const result = await nativeLifecycleScenario(`
+await buildWebsite(settings);const previous=await readFile(receiptPath(),"utf8");
+const source=settings.sourceDirectory+"/universal/core/20260714",original=await readFile(source,"utf8");
+await writeFile(source,"<rdf:RDF");let message;try{await buildWebsite(settings);}catch(error){message=error.message;}
+let afterFailure;try{afterFailure=await readFile(receiptPath(),"utf8");}catch(error){if(error.code!=="ENOENT")throw error;}
+const released=await custody();await writeFile(source,original);await buildWebsite(settings);
+result={rejected:Boolean(message),receiptPreserved:afterFailure===previous,released,outputs:(await receipt()).outputs.length,...await custody()};
+`);
+  expect(result).toEqual({
+    rejected: true,
+    receiptPreserved: true,
+    released: { active: 0, locks: 0 },
+    outputs: 4,
+    active: 0,
+    locks: 0,
+  });
+}, 26000);
+
+test("another report directory cannot enter while the actual receipt rename is sealing the same output", async () => {
+  const result = await nativeLifecycleScenario(
+    `
+settings.reportDirectory=settings.repositoryDirectory+"/reports-a";
+const entered=deferred(),release=deferred();let paused=false;
+state.beforeRename=async(_from,to)=>{if(!paused&&String(to).endsWith("full-ontology-build.json")){paused=true;entered.resolve();await release.promise;}};
+const first=buildWebsite(settings);first.catch(()=>{});
+await Promise.race([entered.promise,first.then(()=>{throw Error("Receipt sealing missed native rename gate");},error=>{throw error;})]);
+const [contender]=await Promise.allSettled([buildWebsite({...settings,reportDirectory:settings.repositoryDirectory+"/reports-b"})]);
+const held=await custody();release.resolve();await first;
+result={paused,contender:contender.status,held,outputs:(await receipt()).outputs.length,...await custody()};
+`,
+    { observeSealing: true },
+  );
+  expect(result).toEqual({
+    paused: true,
+    contender: "rejected",
+    held: { active: 1, locks: 2 },
+    outputs: 4,
+    active: 0,
+    locks: 0,
+  });
+}, 26000);
+
 test("native construction failure leaves no custody and a fresh invocation succeeds", async () => {
   const result = await nativeLifecycleScenario(
     `
@@ -174,23 +257,31 @@ test.each(["watch", "empty-output"])(
   async (fault) => {
     const result = await nativeLifecycleScenario(
       `
-state.created=builder=>{if(state.createCalls===1){const build=builder.environments.client.config.build;${fault === "watch" ? "build.watch={};" : "build.rolldownOptions.output=[];"}}};
-let message;try{await buildWebsite(settings);}catch(error){message=error.message;}
+await buildWebsite(settings);const before=await inventory(settings.outputDirectory),priorReceipt=await readFile(receiptPath(),"utf8");let injected=false;
+state.created=builder=>{if(state.createCalls===2){const build=builder.environments.client.config.build;${fault === "watch" ? "build.watch={};injected=Boolean(build.watch);" : "build.rolldownOptions.output=[];injected=Array.isArray(build.rolldownOptions.output)&&build.rolldownOptions.output.length===0;"}}};
+let message,errorName;try{await buildWebsite(settings);}catch(error){message=error.message;errorName=error.name;}
 const failedBuildCalls=state.buildCalls,afterFailure=await custody();
+const outputUnchanged=isDeepStrictEqual(before,await inventory(settings.outputDirectory)),receiptUnchanged=priorReceipt===await readFile(receiptPath(),"utf8");
 await buildWebsite(settings);
-result={message,failedBuildCalls,afterFailure,buildCalls:state.buildCalls,outputs:(await receipt()).outputs.length,...await custody()};
+result={message,errorName,injected,outputUnchanged,receiptUnchanged,failedBuildCalls,afterFailure,buildCalls:state.buildCalls,outputs:(await receipt()).outputs.length,...await custody()};
 `,
       { observeVite: true },
     );
     expect(result).toMatchObject({
-      failedBuildCalls: 0,
+      injected: true,
+      errorName: "Error",
+      outputUnchanged: true,
+      receiptUnchanged: true,
+      failedBuildCalls: 1,
       afterFailure: { active: 0, locks: 0 },
-      buildCalls: 1,
+      buildCalls: 2,
       outputs: 4,
       active: 0,
       locks: 0,
     });
-    expect(result.message).toMatch(/watch|one-shot|output/iu);
+    expect(result.message).toBe(
+      "Website publication requires one writable output and no watch mode. Use npm run build:verify for a one-shot build.",
+    );
   },
   26000,
 );
@@ -225,7 +316,7 @@ result={message:captured?.message,cause:captured?.cause?.message,errors:captured
 `,
     { denyCleanup: true },
   );
-  expect(result).toMatchObject({ active: 1, locks: 1 });
+  expect(result).toMatchObject({ active: 1, locks: 2 });
   expect(
     [result.message, result.cause, ...(result.errors ?? [])].some((message) =>
       message?.includes("missing.js"),
@@ -255,8 +346,10 @@ const first=buildWebsite(settings);first.catch(()=>{});await Promise.race([enter
 await writeFile(settings.outputDirectory+"/sentinel.txt","incumbent");
 const beforeBuilds=state.buildCalls;const [contender]=await Promise.allSettled([buildWebsite(settings)]);
 const afterBuilds=state.buildCalls,closesDuringIncumbent=closes,held=await custody();release.resolve();const [owner]=await Promise.allSettled([first]);
+const ownerReceipt=await receipt(),ownerInventory=await inventory(settings.outputDirectory);
+const ownerProducts={chunks:(await names(settings.outputDirectory)).filter(n=>n.endsWith(".js")).length,outputs:ownerReceipt.outputs.length,fullProductsValid:ownerReceipt.outputs.every(output=>ownerInventory[output.path]===output.sha256),sentinel:await readFile(settings.outputDirectory+"/sentinel.txt","utf8"),...await custody()};
 state.created=undefined;await buildWebsite(settings);
-result={owner:owner.status,ownerMessage:owner.reason?.message,contender:contender.status,beforeBuilds,afterBuilds,closesDuringIncumbent,held,workers,minifier,chunks:(await names(settings.outputDirectory)).filter(n=>n.endsWith(".js")).length,outputs:(await receipt()).outputs.length,sentinel:await readFile(settings.outputDirectory+"/sentinel.txt","utf8"),...await custody()};
+result={owner:owner.status,ownerMessage:owner.reason?.message,ownerProducts,contender:contender.status,beforeBuilds,afterBuilds,closesDuringIncumbent,held,workers,minifier,chunks:(await names(settings.outputDirectory)).filter(n=>n.endsWith(".js")).length,outputs:(await receipt()).outputs.length,sentinel:await readFile(settings.outputDirectory+"/sentinel.txt","utf8"),...await custody()};
 `,
     { observeVite: true },
   );
@@ -266,7 +359,15 @@ result={owner:owner.status,ownerMessage:owner.reason?.message,contender:contende
     beforeBuilds: 1,
     afterBuilds: 1,
     closesDuringIncumbent: 0,
-    held: { active: 1, locks: 1 },
+    held: { active: 1, locks: 2 },
+    ownerProducts: {
+      chunks: 6,
+      outputs: 4,
+      fullProductsValid: true,
+      sentinel: "incumbent",
+      active: 0,
+      locks: 0,
+    },
     workers: 1,
     minifier: "terser",
     chunks: 6,
@@ -281,31 +382,56 @@ test.each([["--watch"], ["--unexpected"]])(
   "the publication command refuses arguments %j before any build",
   async (...args) => {
     const { root } = await fixture();
+    const runnerDirectory = join(root, "scripts/build");
+    const sentinel = join(root, "unexpected-publication.txt");
+    await mkdir(runnerDirectory, { recursive: true });
+    const runner = join(runnerDirectory, "runWebsiteBuild.mjs");
+    await writeFile(
+      runner,
+      await readFile(
+        fileURLToPath(
+          new URL("../../scripts/build/runWebsiteBuild.js", import.meta.url),
+        ),
+      ),
+    );
+    await writeFile(
+      join(runnerDirectory, "createWebsiteConfig.js"),
+      `
+import {writeFile} from "node:fs/promises";
+export const WEBSITE_BUILD_COMMAND="npm run build:verify";
+export async function buildWebsite(settings){await writeFile(${JSON.stringify(sentinel)},JSON.stringify(settings));}
+`,
+    );
     try {
       let exit = 0,
         diagnostic = "";
       try {
-        await promisify(execFile)(
-          process.execPath,
-          [
-            fileURLToPath(
-              new URL(
-                "../../scripts/build/runWebsiteBuild.js",
-                import.meta.url,
-              ),
-            ),
-            ...args,
-          ],
-          { cwd: root, timeout: 10000, windowsHide: true },
-        );
+        await promisify(execFile)(process.execPath, [runner, ...args], {
+          cwd: root,
+          timeout: 10000,
+          windowsHide: true,
+        });
       } catch (error) {
         exit = error.code;
         diagnostic = error.stderr;
       }
       expect(exit).not.toBe(0);
       expect(diagnostic).toMatch(/argument|one-shot|build:verify/iu);
+      await expect(readFile(sentinel)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
       await expect(readdir(join(root, ".sdlc"))).rejects.toMatchObject({
         code: "ENOENT",
+      });
+      // Positive control proves the copied runner's own path geometry reaches
+      // only this fixture module when publication is deliberately admitted.
+      await promisify(execFile)(process.execPath, [runner], {
+        cwd: root,
+        timeout: 10000,
+        windowsHide: true,
+      });
+      expect(JSON.parse(await readFile(sentinel, "utf8"))).toEqual({
+        repositoryDirectory: root,
       });
     } finally {
       await rm(root, { recursive: true, force: true });

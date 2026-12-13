@@ -666,7 +666,7 @@ export async function verifyFullOntologyBuild(options) {
   return receipt;
 }
 
-/** Acquire exclusive generation ownership and invalidate old publication evidence before a build begins. */
+/** Reserve the receipt and exact predecessor destination before preparing assets. */
 export async function beginFullOntologyBuild(options) {
   const ctx = context(options);
   await containedPath(ctx.reportRoot, ctx.reportDirectory);
@@ -676,22 +676,39 @@ export async function beginFullOntologyBuild(options) {
     throw new Error(
       `Linked full ontology report directory: ${ctx.reportDirectory}`,
     );
-  // Every output using this report directory shares the same receipt.
-  const lockPath = resolve(ctx.reportDirectory, "full-build-receipt.lock");
-  const lock = await open(lockPath, "wx");
-  let previous;
-  const receiptPath = resolve(ctx.reportDirectory, "full-ontology-build.json");
+  const reportLockPath = resolve(
+    ctx.reportDirectory,
+    "full-build-receipt.lock",
+  );
+  const outputLockPath = resolve(
+    ctx.reportDirectory,
+    `full-build-${digest(ctx.outputDirectory)}.lock`,
+  );
+  // The receipt reservation serializes current writers. The predecessor's
+  // exclusive filename also blocks its writer at this exact destination.
+  const state = {
+    ctx,
+    receiptPath: resolve(ctx.reportDirectory, "full-ontology-build.json"),
+    locks: [{ path: reportLockPath, handle: await open(reportLockPath, "wx") }],
+    writesAdmitted: false,
+  };
   try {
-    const predecessorLock = (await readdir(ctx.reportDirectory)).find((name) =>
-      /^full-build-[a-f0-9]{64}\.lock$/iu.test(name),
+    state.locks.push({
+      path: outputLockPath,
+      handle: await open(outputLockPath, "wx"),
+    });
+    const predecessorLock = (await readdir(ctx.reportDirectory)).find(
+      (name) =>
+        name !== basename(outputLockPath) &&
+        /^full-build-[a-f0-9]{64}\.lock$/iu.test(name),
     );
     if (predecessorLock)
       throw new Error(
         `Earlier full ontology build lock retained: ${resolve(ctx.reportDirectory, predecessorLock)}`,
       );
-    await containedPath(ctx.reportRoot, receiptPath);
+    await containedPath(ctx.reportRoot, state.receiptPath);
     try {
-      previous = JSON.parse(await readFile(receiptPath, "utf8"));
+      const previous = JSON.parse(await readFile(state.receiptPath, "utf8"));
       const candidates = previous.candidates;
       const allowed = new Set(
         candidates
@@ -730,22 +747,34 @@ export async function beginFullOntologyBuild(options) {
         )
       )
         throw new Error("Invalid prior full ontology ownership receipt");
+      state.previous = previous;
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
     }
-    await mkdir(ctx.outputDirectory, { recursive: true });
-    await containedPath(ctx.outputDirectory, ctx.outputDirectory);
-    await rm(receiptPath, { force: true });
-    return { ctx, previous, receiptPath, lock, lockPath };
+    return state;
   } catch (error) {
-    await lock.close();
-    await rm(lockPath, { force: true });
+    await endFullOntologyBuild(state, error);
     throw error;
   }
 }
 
+/** Invalidate prior evidence only after preparation has reached write admission. */
+export async function admitFullOntologyWrites(state) {
+  const { ctx, receiptPath } = state;
+  await containedPath(ctx.reportRoot, receiptPath);
+  await containedPath(ctx.outputDirectory, ctx.outputDirectory);
+  await mkdir(ctx.outputDirectory, { recursive: true });
+  await containedPath(ctx.outputDirectory, ctx.outputDirectory);
+  await rm(receiptPath, { force: true });
+  state.writesAdmitted = true;
+}
+
 /** Seal evidence only after emitted files exist; remove only hash-bound prior owned redundant counterparts. */
 export async function completeFullOntologyBuild(state, receipt) {
+  if (!state.writesAdmitted)
+    throw new Error(
+      "Full ontology writes must be admitted before sealing a receipt.",
+    );
   const { ctx, previous, receiptPath } = state;
   const currentOutputs = new Set(receipt.outputs.map((o) => o.path));
   const stalePaths = new Set([
@@ -805,8 +834,28 @@ export async function checkFullOntologyOutputPaths(options, paths) {
     );
 }
 
-/** Release only the lock acquired by this invocation; partial outputs never acquire a valid receipt. */
-export async function endFullOntologyBuild(state) {
-  await state.lock.close();
-  await rm(state.lockPath);
+/** Close owned handles and retain reservations when cleanup cannot be verified. */
+export async function endFullOntologyBuild(state, primaryError) {
+  try {
+    const closed = await Promise.allSettled(
+      state.locks.map(({ handle }) => handle.close()),
+    );
+    const failures = closed
+      .filter(({ status }) => status === "rejected")
+      .map(({ reason }) => reason);
+    if (failures.length)
+      throw new AggregateError(
+        failures,
+        "Full ontology lock handles did not close.",
+      );
+    // Keep the predecessor excluded until the report reservation is removed.
+    for (const { path } of state.locks) await rm(path);
+  } catch (error) {
+    if (!primaryError) throw error;
+    throw new AggregateError(
+      [primaryError, error],
+      `${primaryError.message}. Full ontology reservation cleanup failed with ${error.message}`,
+      { cause: error },
+    );
+  }
 }

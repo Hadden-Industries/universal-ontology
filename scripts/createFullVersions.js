@@ -2,6 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+  admitFullOntologyWrites,
   beginFullOntologyBuild,
   createFullOntologyAssets,
   completeFullOntologyBuild,
@@ -17,9 +18,11 @@ export async function createFullVersions(options = {}) {
     ...options,
   };
   const state = await beginFullOntologyBuild(context);
+  let primary;
   try {
     const { assets, receipt } = await createFullOntologyAssets(context);
     await checkFullOntologyOutputPaths(context, assets.keys());
+    await admitFullOntologyWrites(state);
     for (const [path, bytes] of assets) {
       const destination = resolveOutputPath(state.ctx.outputDirectory, path);
       await mkdir(dirname(destination), { recursive: true });
@@ -27,8 +30,11 @@ export async function createFullVersions(options = {}) {
     }
     await completeFullOntologyBuild(state, receipt);
     return receipt;
+  } catch (error) {
+    primary = error;
+    throw error;
   } finally {
-    await endFullOntologyBuild(state);
+    await endFullOntologyBuild(state, primary);
   }
 }
 

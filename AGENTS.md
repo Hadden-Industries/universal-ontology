@@ -43,7 +43,7 @@ Treat all existing working-tree changes as user-owned and potentially valuable.
 - Read [docs/development.md](docs/development.md) for setup, optional integrations and the verification commands.
   Use `npm run ...` entry points for routine controls; Python runs through the existing `.venv`.
 - Inspect lifecycle side effects before executing commands.
-  `npm run build` invokes auto-fixes; use the documented direct Vite command when verification must preserve tracked inputs.
+  Use npm run build:verify for input-preserving website verification.
   Deployment remains separately authorized.
 - Retain truthful failures and proof gaps.
   Installation, trust, live scans, GitHub writes, commits and pushing are distinct actions; none is implied by another approval.

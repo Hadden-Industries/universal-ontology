@@ -7,10 +7,12 @@ import {
   access,
   symlink,
   cp,
+  open,
+  lstat,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -271,21 +273,24 @@ test("build receipt mappings are order independent while producer values and can
     }
   }));
 
-test("missing local imports stop generation and leave no usable receipt", async () =>
+test("missing local imports preserve prior bytes before write admission while invalidating their current qualification", async () =>
   fixture(async ({ options, put, repositoryDirectory }) => {
     await createFullVersions(options);
+    const receiptPath = join(
+      repositoryDirectory,
+      ".sdlc/runtime/policy-reports/full-ontology-build.json",
+    );
+    const priorReceipt = await readFile(receiptPath);
+    const priorIdentity = await lstat(receiptPath, { bigint: true });
     await put(rootPath, xml(rootPath, ["iso/missing/20260912"]));
     await expect(createFullVersions(options)).rejects.toThrow(
       "Missing local ontology input",
     );
-    await expect(
-      access(
-        join(
-          repositoryDirectory,
-          ".sdlc/runtime/policy-reports/full-ontology-build.json",
-        ),
-      ),
-    ).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readFile(receiptPath)).toEqual(priorReceipt);
+    expect((await lstat(receiptPath, { bigint: true })).mtimeNs).toBe(
+      priorIdentity.mtimeNs,
+    );
+    await expect(verifyFullOntologyBuild(options)).rejects.toThrow();
   }));
 
 test("website admission dependencies invalidate their isolated native producer receipt when bytes change", async () =>
@@ -477,6 +482,127 @@ test("a predecessor output lock remains recovery evidence for its report directo
     await expect(access(options.outputDirectory)).rejects.toMatchObject({
       code: "ENOENT",
     });
+  }));
+
+function predecessorLock(options) {
+  const reportDirectory =
+    options.reportDirectory ??
+    join(options.repositoryDirectory, ".sdlc/runtime/policy-reports");
+  // This is the predecessor owner's actual output-specific exclusive filename.
+  const key = createHash("sha256")
+    .update(resolve(options.outputDirectory))
+    .digest("hex");
+  return join(reportDirectory, `full-build-${key}.lock`);
+}
+
+test("predecessor-first ownership refuses the same output and receipt without removing its lock or prior receipt", async () =>
+  fixture(async ({ options, repositoryDirectory }) => {
+    await createFullVersions(options);
+    const reports = join(repositoryDirectory, ".sdlc/runtime/policy-reports");
+    const receipt = join(reports, "full-ontology-build.json");
+    const previous = await readFile(receipt);
+    const previousIdentity = await lstat(receipt, { bigint: true });
+    const predecessorPath = predecessorLock(options);
+    const predecessor = await open(predecessorPath, "wx");
+    const predecessorIdentity = await lstat(predecessorPath, { bigint: true });
+    try {
+      await expect(
+        beginFullOntologyBuild(options).then(endFullOntologyBuild),
+      ).rejects.toMatchObject({ code: "EEXIST" });
+      expect((await lstat(predecessorPath, { bigint: true })).ino).toBe(
+        predecessorIdentity.ino,
+      );
+      expect(await readFile(predecessorPath)).toEqual(Buffer.alloc(0));
+      expect(await readFile(receipt)).toEqual(previous);
+      expect((await lstat(receipt, { bigint: true })).mtimeNs).toBe(
+        previousIdentity.mtimeNs,
+      );
+      await expect(
+        access(join(reports, "full-build-receipt.lock")),
+      ).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      await predecessor.close();
+      await rm(predecessorPath);
+    }
+    const retry = await beginFullOntologyBuild(options);
+    try {
+      expect(await readFile(receipt)).toEqual(previous);
+    } finally {
+      await endFullOntologyBuild(retry);
+    }
+    await expect(createFullVersions(options)).resolves.toBeDefined();
+  }));
+
+test("current-first ownership blocks the predecessor's actual exclusive open and releases both owned locks for retry", async () =>
+  fixture(async ({ options }) => {
+    const state = await beginFullOntologyBuild(options);
+    let predecessor;
+    try {
+      await expect(
+        open(predecessorLock(options), "wx").then((handle) => {
+          predecessor = handle;
+        }),
+      ).rejects.toMatchObject({ code: "EEXIST" });
+    } finally {
+      if (predecessor) {
+        await predecessor.close();
+        await rm(predecessorLock(options));
+      }
+      await endFullOntologyBuild(state);
+    }
+    const nextPredecessor = await open(predecessorLock(options), "wx");
+    await nextPredecessor.close();
+    await rm(predecessorLock(options));
+    const retry = await beginFullOntologyBuild(options);
+    await endFullOntologyBuild(retry);
+  }));
+
+test("owner preparation creates no output directory before explicit write admission", async () =>
+  fixture(async ({ options, outputDirectory }) => {
+    const { admitFullOntologyWrites } =
+      await import("../../scripts/build/fullOntologyAssets.js");
+    const state = await beginFullOntologyBuild(options);
+    try {
+      await expect(access(outputDirectory)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      await admitFullOntologyWrites(state);
+      await expect(access(outputDirectory)).resolves.toBeUndefined();
+    } finally {
+      await endFullOntologyBuild(state);
+    }
+  }));
+
+test("preparation retains the prior receipt until late write admission and retries successfully", async () =>
+  fixture(async ({ options, repositoryDirectory }) => {
+    const { admitFullOntologyWrites } =
+      await import("../../scripts/build/fullOntologyAssets.js");
+    await createFullVersions(options);
+    const receipt = join(
+      repositoryDirectory,
+      ".sdlc/runtime/policy-reports/full-ontology-build.json",
+    );
+    const previous = await readFile(receipt);
+    const identity = await lstat(receipt, { bigint: true });
+    const prepared = await beginFullOntologyBuild(options);
+    try {
+      expect(await readFile(receipt)).toEqual(previous);
+      expect((await lstat(receipt, { bigint: true })).mtimeNs).toBe(
+        identity.mtimeNs,
+      );
+    } finally {
+      await endFullOntologyBuild(prepared);
+    }
+    expect(await readFile(receipt)).toEqual(previous);
+    const writer = await beginFullOntologyBuild(options);
+    try {
+      await admitFullOntologyWrites(writer);
+      await expect(access(receipt)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      await endFullOntologyBuild(writer);
+    }
+    await expect(createFullVersions(options)).resolves.toBeDefined();
+    await expect(verifyFullOntologyBuild(options)).resolves.toBeDefined();
   }));
 
 test("linked output directories are refused before any bytes outside dist are overwritten", async () =>
