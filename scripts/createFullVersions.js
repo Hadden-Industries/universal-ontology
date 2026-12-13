@@ -10,16 +10,43 @@ import {
   checkFullOntologyOutputPaths,
 } from "./build/fullOntologyAssets.js";
 import { resolveOutputPath } from "./build/sourceInventory.js";
+import { assertPublicOntologyOutputDestination } from "./ontologyQueryArtifactRoots.js";
+import {
+  beginOntologyQueryPublication,
+  releaseOntologyQueryPublication,
+} from "./ontologyQueryPublicationOwnership.js";
 
 /** Generate the same discovered dated full sets as the website build; stop without a receipt on failure. */
-export async function createFullVersions(options = {}) {
+export async function createFullVersions({
+  repositoryDirectory = fileURLToPath(new URL("../", import.meta.url)),
+  sourceDirectory,
+  outputDirectory,
+  reportDirectory,
+} = {}) {
   const context = {
-    repositoryDirectory: fileURLToPath(new URL("../", import.meta.url)),
-    ...options,
+    repositoryDirectory,
+    sourceDirectory: resolve(
+      sourceDirectory ?? resolve(repositoryDirectory, "src"),
+    ),
+    outputDirectory: resolve(
+      outputDirectory ?? resolve(repositoryDirectory, "dist"),
+    ),
+    reportDirectory,
   };
-  const state = await beginFullOntologyBuild(context);
+  const publicOutput = {
+    repositoryRoot: repositoryDirectory,
+    sourceDirectory: context.sourceDirectory,
+    outputDirectory: context.outputDirectory,
+  };
+  await assertPublicOntologyOutputDestination(publicOutput);
+  const custody = await beginOntologyQueryPublication({
+    producer: "website",
+    ...publicOutput,
+  });
+  let state;
   let primary;
   try {
+    state = await beginFullOntologyBuild(context);
     const { assets, receipt } = await createFullOntologyAssets(context);
     await checkFullOntologyOutputPaths(context, assets.keys());
     await admitFullOntologyWrites(state);
@@ -34,7 +61,15 @@ export async function createFullVersions(options = {}) {
     primary = error;
     throw error;
   } finally {
-    await endFullOntologyBuild(state, primary);
+    await releaseOntologyQueryPublication(
+      {
+        async release() {
+          if (state) await endFullOntologyBuild(state);
+          await custody.release();
+        },
+      },
+      primary,
+    );
   }
 }
 

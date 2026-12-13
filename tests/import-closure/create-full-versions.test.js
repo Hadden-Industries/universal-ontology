@@ -617,9 +617,14 @@ test("linked output directories are refused before any bytes outside dist are ov
     await mkdir(outputDirectory, { recursive: true });
     await symlink(outside, join(outputDirectory, "universal"), "junction");
     await expect(createFullVersions(options)).rejects.toThrow(
-      "Linked full ontology path",
+      "Unverified linked legacy publication data",
     );
     expect(await readFile(sentinel, "utf8")).toBe("preserve");
+    await expect(
+      access(join(repositoryDirectory, ".sdlc")),
+    ).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   }));
 
 test("removed releases clear only receipt-owned outputs and incomplete receipts are refused", async () =>

@@ -88,10 +88,12 @@ export {default} from "node:fs/promises";
 import {rm as actual} from "node:fs/promises";
 import {readFile as actualRead} from "node:fs/promises";
 import {rename as actualRename} from "node:fs/promises";
+import {writeFile as actualWrite} from "node:fs/promises";
 import {state} from ${JSON.stringify(controlUrl)};
 export async function rm(path,...args){if(state.denyCleanup&&String(path).includes("full-build-")&&String(path).endsWith(".lock")){state.denials=(state.denials??0)+1;throw state.cleanupError;}return actual(path,...args);}
 export async function readFile(path,...args){await state.beforeRead?.(path);return actualRead(path,...args);}
 export async function rename(from,to){await state.beforeRename?.(from,to);return actualRename(from,to);}
+export async function writeFile(path,...args){await state.beforeWrite?.(path);return actualWrite(path,...args);}
 `,
   );
   const runner = join(root, "native-scenario.mjs");
@@ -178,7 +180,7 @@ result={message,competingSourceReads,receiptPreserved:receiptWhileHeld===previou
   expect(result).toMatchObject({
     competingSourceReads: 0,
     receiptPreserved: true,
-    held: { active: 0, locks: 2 },
+    held: { active: 1, locks: 2 },
     outputs: 4,
     active: 0,
     locks: 0,
@@ -186,24 +188,87 @@ result={message,competingSourceReads,receiptPreserved:receiptWhileHeld===previou
   expect(result.message).toMatch(/lock|ownership|receipt/iu);
 }, 26000);
 
-test("a natural asset preparation rejection preserves the prior receipt bytes and allows a fresh retry", async () => {
-  const result = await nativeLifecycleScenario(`
-await buildWebsite(settings);const previous=await readFile(receiptPath(),"utf8");
+test.each(["website", "standalone"])(
+  "a held %s producer excludes the other producer across report directories but permits disjoint output",
+  async (ownerKind) => {
+    const result = await nativeLifecycleScenario(
+      `
+settings.reportDirectory=settings.repositoryDirectory+"/reports-owner";
+await buildWebsite(settings);const previous=await readFile(receiptPath(),"utf8"),before=await inventory(settings.outputDirectory);
+const entered=deferred(),release=deferred();let sourceReads=0,outputWrites=0;
+state.beforeRead=async path=>{if(String(path).startsWith(settings.sourceDirectory)){sourceReads++;if(sourceReads===1){entered.resolve();await release.promise;}}};
+state.beforeWrite=path=>{if(String(path).startsWith(settings.outputDirectory))outputWrites++;};
+const ownerFn=${JSON.stringify(ownerKind)}==="website"?buildWebsite:createFullVersions,otherFn=${JSON.stringify(ownerKind)}==="website"?createFullVersions:buildWebsite;
+const owner=ownerFn(settings);owner.catch(()=>{});
+await Promise.race([entered.promise,owner.then(()=>{throw Error("Owner missed native source/pre-write gate");},error=>{throw error;})]);
+const tokenRoot=settings.repositoryDirectory+"/.sdlc/runtime/ontology-query-publications";
+const tokens=async()=>Object.fromEntries(await Promise.all((await names(tokenRoot)).filter(n=>n.endsWith(".active")).map(async name=>[name,await readFile(tokenRoot+"/"+name,"utf8")])));
+const tokenBefore=await tokens(),nativeBuildsBefore=state.buildCalls;
+const competingSettings={...settings,reportDirectory:settings.repositoryDirectory+"/reports-contender"};
+let contender,held,sourceReadsDuringRejection,outputWritesDuringRejection,nativeBuildsDuringRejection,stableOutput,stableReceipt,stableToken,disjointOutputs;
+try{
+ [contender]=await Promise.allSettled([otherFn(competingSettings)]);
+ sourceReadsDuringRejection=sourceReads-1;outputWritesDuringRejection=outputWrites;nativeBuildsDuringRejection=state.buildCalls-nativeBuildsBefore;
+ stableOutput=isDeepStrictEqual(before,await inventory(settings.outputDirectory));stableReceipt=previous===await readFile(receiptPath(),"utf8");stableToken=isDeepStrictEqual(tokenBefore,await tokens());
+ const separate={...settings,outputDirectory:settings.repositoryDirectory+"/separate-output",reportDirectory:settings.repositoryDirectory+"/separate-reports"};
+ await otherFn(separate);disjointOutputs=JSON.parse(await readFile(separate.reportDirectory+"/full-ontology-build.json","utf8")).outputs.length;
+ held=await custody();stableToken&&=isDeepStrictEqual(tokenBefore,await tokens());
+}finally{release.resolve();}
+await owner;state.beforeRead=undefined;state.beforeWrite=undefined;
+const ownerOutputs=(await receipt()).outputs.length;await otherFn(competingSettings);
+const retryOutputs=JSON.parse(await readFile(competingSettings.reportDirectory+"/full-ontology-build.json","utf8")).outputs.length;
+result={contender:contender.status,contenderMessage:contender.reason?.message,sourceReadsDuringRejection,outputWritesDuringRejection,nativeBuildsDuringRejection,stableOutput,stableReceipt,stableToken,owningTokens:Object.keys(tokenBefore).length,held,disjointOutputs,ownerOutputs,retryOutputs,otherLocks:(await names(competingSettings.reportDirectory)).filter(n=>n.endsWith(".lock")).length,disjointLocks:(await names(settings.repositoryDirectory+"/separate-reports")).filter(n=>n.endsWith(".lock")).length,...await custody()};
+`,
+      { observeReads: true, observeVite: true },
+    );
+    expect(result).toMatchObject({
+      contender: "rejected",
+      contenderMessage: expect.stringContaining(
+        "Publication output already has an active writer",
+      ),
+      sourceReadsDuringRejection: 0,
+      outputWritesDuringRejection: 0,
+      nativeBuildsDuringRejection: 0,
+      stableOutput: true,
+      stableReceipt: true,
+      stableToken: true,
+      owningTokens: 1,
+      held: { active: 1, locks: 2 },
+      disjointOutputs: 4,
+      ownerOutputs: 4,
+      retryOutputs: 4,
+      otherLocks: 0,
+      disjointLocks: 0,
+      active: 0,
+      locks: 0,
+    });
+  },
+  26000,
+);
+
+test.each(["website", "standalone"])(
+  "a natural %s preparation rejection preserves the prior receipt bytes and allows a fresh retry",
+  async (producerKind) => {
+    const result = await nativeLifecycleScenario(`
+const produce=${JSON.stringify(producerKind)}==="website"?buildWebsite:createFullVersions;
+await produce(settings);const previous=await readFile(receiptPath(),"utf8");
 const source=settings.sourceDirectory+"/universal/core/20260714",original=await readFile(source,"utf8");
-await writeFile(source,"<rdf:RDF");let message;try{await buildWebsite(settings);}catch(error){message=error.message;}
+await writeFile(source,"<rdf:RDF");let message;try{await produce(settings);}catch(error){message=error.message;}
 let afterFailure;try{afterFailure=await readFile(receiptPath(),"utf8");}catch(error){if(error.code!=="ENOENT")throw error;}
-const released=await custody();await writeFile(source,original);await buildWebsite(settings);
-result={rejected:Boolean(message),receiptPreserved:afterFailure===previous,released,outputs:(await receipt()).outputs.length,...await custody()};
+const released=await custody();await writeFile(source,original);await produce(settings);
+result={message,receiptPreserved:afterFailure===previous,released,outputs:(await receipt()).outputs.length,...await custody()};
 `);
-  expect(result).toEqual({
-    rejected: true,
-    receiptPreserved: true,
-    released: { active: 0, locks: 0 },
-    outputs: 4,
-    active: 0,
-    locks: 0,
-  });
-}, 26000);
+    expect(result).toEqual({
+      message: expect.stringMatching(/RDF|XML|document|parse/iu),
+      receiptPreserved: true,
+      released: { active: 0, locks: 0 },
+      outputs: 4,
+      active: 0,
+      locks: 0,
+    });
+  },
+  26000,
+);
 
 test("another report directory cannot enter while the actual receipt rename is sealing the same output", async () => {
   const result = await nativeLifecycleScenario(
