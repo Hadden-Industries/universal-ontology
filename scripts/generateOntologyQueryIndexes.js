@@ -18,6 +18,7 @@ import {
 } from "./ontologyQueryPublicationOwnership.js";
 import {
   assertLocalOntologyQueryDestination,
+  assertLocalOntologyQueryArtifactPaths,
   LOCAL_ONTOLOGY_QUERY_ARTIFACT_ROOT,
 } from "./ontologyQueryArtifactRoots.js";
 
@@ -157,13 +158,14 @@ export async function generateOntologyQueryIndexes({
   }
 
   // Check every existing descendant alias before writing the first object.
-  for (const relativePath of artifactContentsByRelativePath.keys())
-    await assertLocalOntologyQueryDestination({
-      outputDirectory: resolveOutputPath(outputDirectory, relativePath),
+  const preflight = () =>
+    assertLocalOntologyQueryArtifactPaths({
+      outputDirectory,
       repositoryRoot,
       sourceDirectory,
-      checkPublicationOwnership: false,
+      relativePaths: artifactContentsByRelativePath.keys(),
     });
+  await preflight();
 
   await assertUnlinkedArtifactPaths(
     outputDirectory,
@@ -175,6 +177,7 @@ export async function generateOntologyQueryIndexes({
     repositoryRoot,
   });
   try {
+    await preflight();
     await assertUnlinkedArtifactPaths(
       outputDirectory,
       artifactContentsByRelativePath.keys(),

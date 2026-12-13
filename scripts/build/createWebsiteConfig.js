@@ -135,6 +135,16 @@ export async function createWebsiteConfig({
         name: "universal-ontology-query-output-isolation",
         enforce: "pre",
         async configResolved(config) {
+          const builds = [
+            config.build,
+            ...Object.values(config.environments ?? {}).map(
+              (environment) => environment.build,
+            ),
+          ].filter(Boolean);
+          if (command === "build" && builds.some((build) => build.watch))
+            throw new Error(
+              "Website publication supports one-shot builds. Use npm run build:verify for each rebuild.",
+            );
           // Vite merges CLI overrides after this factory returns. Its final
           // outDir is relative to the resolved root and must be checked before
           // Vite prepares or clears any output directory.
@@ -150,13 +160,7 @@ export async function createWebsiteConfig({
           const sourceNamespaceMatches =
             !config.resolve.preserveSymlinks ||
             resolve(sourceDirectory) === resolve(config.root);
-          for (const build of [
-            config.build,
-            ...Object.values(config.environments ?? {}).map(
-              (environment) => environment.build,
-            ),
-          ]) {
-            if (!build) continue;
+          for (const build of builds) {
             const directory = resolve(
               config.root,
               build.outDir ?? config.build.outDir,

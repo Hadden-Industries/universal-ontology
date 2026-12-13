@@ -7,14 +7,13 @@ function nativeIdentity(observed) {
     : null;
 }
 
-/** Resolve existing components natively and retain the exact spelling of the rest. */
-export async function inspectOntologyPublicationPath(path) {
+async function inspectPath(path, { observe, canonical }) {
   let ancestor = resolve(path);
   const unresolvedComponents = [];
   for (;;) {
     let entry;
     try {
-      entry = await lstat(ancestor);
+      entry = await observe(ancestor);
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
     }
@@ -22,7 +21,7 @@ export async function inspectOntologyPublicationPath(path) {
     if (entry) {
       let existingCanonicalPath;
       try {
-        existingCanonicalPath = await realpath(ancestor);
+        existingCanonicalPath = await canonical(ancestor);
       } catch (error) {
         if (error.code === "ENOENT" && entry.isSymbolicLink())
           throw new Error(
@@ -31,7 +30,7 @@ export async function inspectOntologyPublicationPath(path) {
           );
         throw error;
       }
-      const observed = await lstat(existingCanonicalPath, { bigint: true });
+      const observed = await observe(existingCanonicalPath);
       if (unresolvedComponents.length && !observed.isDirectory())
         throw new Error("A publication path has a non-directory ancestor.");
       const kind = unresolvedComponents.length
@@ -58,6 +57,38 @@ export async function inspectOntologyPublicationPath(path) {
     unresolvedComponents.unshift(basename(ancestor));
     ancestor = parent;
   }
+}
+
+/** Share bounded read-only observations within one admission pass only.
+ * Writers must start a fresh pass at their write boundary; no cache is global.
+ */
+export function createOntologyPublicationPathInspection() {
+  const metadata = new Map();
+  const canonicalPaths = new Map();
+  const endpoints = new Map();
+  const memo = (cache, path, read) => {
+    const key = resolve(path);
+    if (!cache.has(key)) cache.set(key, read(key));
+    return cache.get(key);
+  };
+  const context = {
+    observe: (path) =>
+      memo(metadata, path, (key) => lstat(key, { bigint: true })),
+    canonical: (path) => memo(canonicalPaths, path, realpath),
+    inspect: (path) =>
+      memo(endpoints, path, (key) => inspectPath(key, context)),
+  };
+  return {
+    inspect: context.inspect,
+    contains: (parent, child) => containsPaths(parent, child, context),
+    traverses: (parent, child) => traversesPaths(parent, child, context),
+    overlap: (left, right) => overlappingPaths(left, right, context),
+  };
+}
+
+/** Resolve existing components natively and retain the exact spelling of the rest. */
+export function inspectOntologyPublicationPath(path) {
+  return createOntologyPublicationPathInspection().inspect(path);
 }
 
 /** Compare native identity before trusting an alternate path to a writer. */
@@ -110,7 +141,7 @@ function uncertain(message) {
   return error;
 }
 
-async function containment(parent, child) {
+async function containment(parent, child, context) {
   let current = child.existingCanonicalPath;
   let identity = child.ancestorIdentity;
   const components = [...child.unresolvedComponents];
@@ -143,7 +174,7 @@ async function containment(parent, child) {
     if (ancestor === current) return { contained: false, unverified };
     components.unshift(basename(current));
     current = ancestor;
-    const observed = await lstat(current, { bigint: true });
+    const observed = await context.observe(current);
     if (!observed.isDirectory() || observed.isSymbolicLink())
       throw new Error("Publication ancestry changed during native inspection.");
     identity = nativeIdentity(observed);
@@ -154,12 +185,12 @@ async function containment(parent, child) {
 /** Prove equal/native-ancestor membership, including bind aliases and exact missing suffixes.
  * Unobservable native identity or potentially equivalent unresolved names refuse admission.
  */
-export async function ontologyPublicationPathContains(parentPath, childPath) {
+async function containsPaths(parentPath, childPath, context) {
   const [parent, child] = await Promise.all([
-    inspectOntologyPublicationPath(parentPath),
-    inspectOntologyPublicationPath(childPath),
+    context.inspect(parentPath),
+    context.inspect(childPath),
   ]);
-  const relation = await containment(parent, child);
+  const relation = await containment(parent, child, context);
   if (relation.ambiguous || relation.unverified)
     throw uncertain(
       "Publication containment cannot be verified for unresolved aliases or unavailable native identity.",
@@ -167,11 +198,18 @@ export async function ontologyPublicationPathContains(parentPath, childPath) {
   return relation.contained;
 }
 
+export function ontologyPublicationPathContains(parentPath, childPath) {
+  return createOntologyPublicationPathInspection().contains(
+    parentPath,
+    childPath,
+  );
+}
+
 /** Inspect lexical ancestors that a redirect removes from the canonical chain. */
-export async function ontologyPublicationPathTraverses(parentPath, childPath) {
+async function traversesPaths(parentPath, childPath, context) {
   const [parent, deepest] = await Promise.all([
-    inspectOntologyPublicationPath(parentPath),
-    inspectOntologyPublicationPath(childPath),
+    context.inspect(parentPath),
+    context.inspect(childPath),
   ]);
   let lexical = resolve(childPath);
   for (
@@ -184,14 +222,14 @@ export async function ontologyPublicationPathTraverses(parentPath, childPath) {
   for (;;) {
     const ancestor = dirname(lexical);
     if (ancestor === lexical) return false;
-    const observed = await inspectOntologyPublicationPath(ancestor);
+    const observed = await context.inspect(ancestor);
     if (observed.kind === "missing")
       throw uncertain("Publication ancestry changed during native inspection.");
 
     // The full native overlap check already covers an unchanged ancestor
     // chain. Check the prefixes that disappear when a child is redirected.
     if (observed.physicalPath !== dirname(physical)) {
-      const relation = await containment(parent, observed);
+      const relation = await containment(parent, observed, context);
       if (relation.contained) return true;
       if (relation.ambiguous || relation.unverified)
         throw uncertain("Redirected publication ancestry cannot be verified.");
@@ -201,17 +239,24 @@ export async function ontologyPublicationPathTraverses(parentPath, childPath) {
   }
 }
 
+export function ontologyPublicationPathTraverses(parentPath, childPath) {
+  return createOntologyPublicationPathInspection().traverses(
+    parentPath,
+    childPath,
+  );
+}
+
 /** Prove namespace overlap from native directory ancestry and exact missing suffixes.
  * Distinct file hard links remain distinct replaceable entries; folded names never prove identity.
  */
-export async function ontologyPublicationPathsOverlap(leftPath, rightPath) {
+async function overlappingPaths(leftPath, rightPath, context) {
   const [left, right] = await Promise.all([
-    inspectOntologyPublicationPath(leftPath),
-    inspectOntologyPublicationPath(rightPath),
+    context.inspect(leftPath),
+    context.inspect(rightPath),
   ]);
-  const first = await containment(left, right);
+  const first = await containment(left, right, context);
   if (first.contained) return true;
-  const second = await containment(right, left);
+  const second = await containment(right, left, context);
   if (second.contained) return true;
   if (
     first.ambiguous ||
@@ -223,4 +268,8 @@ export async function ontologyPublicationPathsOverlap(leftPath, rightPath) {
       "Publication separation cannot be verified for unresolved aliases or unavailable native identity.",
     );
   return false;
+}
+
+export function ontologyPublicationPathsOverlap(leftPath, rightPath) {
+  return createOntologyPublicationPathInspection().overlap(leftPath, rightPath);
 }

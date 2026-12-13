@@ -321,6 +321,14 @@ Set the PowerShell variables below to the absolute paths of the controller-appro
 
 The installed tool emits the sealed candidate directory.
 Use `npm run build:verify` for the local Vite build and the CI generated-output check.
+Run the same plain command again whenever the website needs rebuilding.
+Website publication builds run once per invocation and refuse `--watch`, including `npm run build:verify -- --watch`.
+Ordinary builds, signed candidate builds and factory-selected custom output roots use this publication boundary.
+Reuse a builder after its prior invocation closes cleanly.
+Create a fresh builder after interrupted preparation.
+
+For website development with reload and hot module replacement, run `node node_modules/vite/bin/vite.js`.
+Use the [local development guide](mcp/local-development.md) for MCP startup and explicit query-artifact refresh.
 
 The request selects site `universal-ontology`, the full reviewed Git commit, the trusted signer, the publication contract, and `scripts/build/staticSiteRecipe.mjs` by its exact approved digest.
 Require product check `ontology-qualification` and choose a private candidate parent outside the checkout.

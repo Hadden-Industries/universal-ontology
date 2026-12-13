@@ -146,6 +146,10 @@ The website independently produces `dist/query/v1` with public inputs.
 Either producer can run without replacing the other catalog.
 The standalone generator refuses destinations inside the public `dist` tree, including directory aliases.
 
+Rebuild the website with the plain `npm run build:verify` command each time.
+Website publication builds refuse `--watch`.
+For website development with reload and hot module replacement, run `node node_modules/vite/bin/vite.js`.
+
 ```text
 query-artifacts/v1/
 ├── catalog.json
