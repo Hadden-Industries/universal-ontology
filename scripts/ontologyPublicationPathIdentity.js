@@ -94,13 +94,16 @@ function sameNativeAncestor(parent, path, identity, directory) {
   return parent.existingCanonicalPath === path;
 }
 
-const prefix = (parent, child) =>
+const prefix = (parent, child, compare = (left, right) => left === right) =>
   parent.length <= child.length &&
-  parent.every((part, index) => part === child[index]);
+  parent.every((part, index) => compare(part, child[index]));
 const uppercaseName = (value) =>
   value.normalize("NFC").toUpperCase().normalize("NFC");
 const lowercaseName = (value) =>
   value.normalize("NFC").toLowerCase().normalize("NFC");
+const samePossibleName = (left, right) =>
+  uppercaseName(left) === uppercaseName(right) ||
+  lowercaseName(left) === lowercaseName(right);
 function uncertain(message) {
   const error = new Error(message);
   error.code = "ONTOLOGY_PUBLICATION_PATH_UNCERTAIN";
@@ -132,9 +135,7 @@ async function containment(parent, child) {
         existingDepth === 0 &&
         parent.unresolvedComponents.length > 0 &&
         child.unresolvedComponents.length > 0 &&
-        [uppercaseName, lowercaseName].some((fold) =>
-          prefix(parent.unresolvedComponents.map(fold), components.map(fold)),
-        );
+        prefix(parent.unresolvedComponents, components, samePossibleName);
       return { contained: false, ambiguous };
     }
     if (!identity) unverified = true;
@@ -164,6 +165,40 @@ export async function ontologyPublicationPathContains(parentPath, childPath) {
       "Publication containment cannot be verified for unresolved aliases or unavailable native identity.",
     );
   return relation.contained;
+}
+
+/** Inspect lexical ancestors that a redirect removes from the canonical chain. */
+export async function ontologyPublicationPathTraverses(parentPath, childPath) {
+  const [parent, deepest] = await Promise.all([
+    inspectOntologyPublicationPath(parentPath),
+    inspectOntologyPublicationPath(childPath),
+  ]);
+  let lexical = resolve(childPath);
+  for (
+    let remaining = deepest.unresolvedComponents.length;
+    remaining > 0;
+    remaining--
+  )
+    lexical = dirname(lexical);
+  let physical = deepest.existingCanonicalPath;
+  for (;;) {
+    const ancestor = dirname(lexical);
+    if (ancestor === lexical) return false;
+    const observed = await inspectOntologyPublicationPath(ancestor);
+    if (observed.kind === "missing")
+      throw uncertain("Publication ancestry changed during native inspection.");
+
+    // The full native overlap check already covers an unchanged ancestor
+    // chain. Check the prefixes that disappear when a child is redirected.
+    if (observed.physicalPath !== dirname(physical)) {
+      const relation = await containment(parent, observed);
+      if (relation.contained) return true;
+      if (relation.ambiguous || relation.unverified)
+        throw uncertain("Redirected publication ancestry cannot be verified.");
+    }
+    lexical = ancestor;
+    physical = observed.physicalPath;
+  }
 }
 
 /** Prove namespace overlap from native directory ancestry and exact missing suffixes.

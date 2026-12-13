@@ -208,10 +208,11 @@ test("native path ancestry protects a redirected source prefix", async () => {
   const source = join(root, "packages");
   const inner = join(source, "inner");
   const independent = join(root, "independent");
-  const alias = join(root, "copied-packages");
+  const alias = join(root, "links/copied-packages");
   await cp(join(root, "src"), source, { recursive: true });
   await mkdir(inner);
   await mkdir(independent);
+  await mkdir(join(root, "links"));
   const aliasKind = process.platform === "win32" ? "junction" : "dir";
   await symlink(inner, alias, aliasKind);
   await symlink(independent, join(inner, "mcp"), aliasKind);
@@ -229,6 +230,7 @@ test("native path ancestry protects a redirected source prefix", async () => {
 test.each([
   ["FuturePackages", "futurepackages"],
   ["Straẞe", "Straße"],
+  ["Straẞe/Straße", "Straße/STRASSE"],
 ])(
   "unresolved folded prefixes retain an unverified disposition (%s, %s)",
   async (sourceName, outputName) => {

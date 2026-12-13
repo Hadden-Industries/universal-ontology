@@ -106,9 +106,39 @@ async function activeCount(root) {
     await readdir(join(root, ".sdlc/runtime/ontology-query-publications"))
   ).filter((name) => name.endsWith(".active")).length;
 }
-// Invoke the documented Vite hook contract with distinct native environment
-// identities. Product generation, files, receipts and custody operations stay
-// real; this avoids passing Jest-realm callback objects through Rolldown's NAPI.
+async function nativeLifecycleScenario(body) {
+  const { root, settings } = await fixture();
+  const runner = join(root, "native-scenario.mjs");
+  await writeFile(
+    runner,
+    `
+import {createBuilder} from ${JSON.stringify(import.meta.resolve("vite"))};
+import {createWebsiteConfig} from ${JSON.stringify(new URL("../../scripts/build/createWebsiteConfig.js", import.meta.url).href)};
+import {writeFile,readFile,readdir} from "node:fs/promises";
+const settings=${JSON.stringify(settings)};
+const config=await createWebsiteConfig(settings);
+const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
+const active=async()=>(await readdir(settings.repositoryDirectory+"/.sdlc/runtime/ontology-query-publications")).filter(n=>n.endsWith(".active")).length;
+const builderFor=async(watch=false)=>createBuilder({...config,configFile:false,logLevel:"silent",build:{...config.build,...(watch?{watch:{buildDelay:20}}:{})}});
+let result;
+${body}
+await writeFile(${JSON.stringify(join(root, "native-result.json"))},JSON.stringify(result));
+`,
+  );
+  try {
+    await promisify(execFile)(process.execPath, [runner], {
+      cwd: root,
+      timeout: 18000,
+      windowsHide: true,
+    });
+    return JSON.parse(await readFile(join(root, "native-result.json"), "utf8"));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+// Invoke the native options result and its writer hooks. Product generation,
+// files, receipts and custody operations stay real; this avoids passing
+// Jest-realm callback objects through Rolldown's NAPI.
 function context() {
   const emitted = new Map();
   return {
@@ -118,7 +148,8 @@ function context() {
   };
 }
 async function hooks(config, name, ctx, ...args) {
-  const ordered = config.plugins
+  const selected = name === "options" ? config : (ctx.nativeConfig ?? config);
+  const ordered = selected.plugins
     .filter(
       (plugin) =>
         plugin[name] &&
@@ -136,13 +167,19 @@ async function hooks(config, name, ctx, ...args) {
             : 1,
     }))
     .sort((a, b) => a.order - b.order || a.index - b.index);
-  for (const { plugin } of ordered)
-    await (plugin[name].handler ?? plugin[name]).call(ctx, ...args);
+  for (const { plugin } of ordered) {
+    const result = await (plugin[name].handler ?? plugin[name]).call(
+      ctx,
+      ...args,
+    );
+    if (name === "options" && result?.plugins)
+      ctx.nativeConfig = { ...config, plugins: result.plugins };
+  }
 }
 async function start(config, ctx) {
   // Rolldown resolves options before a build exists; an options refusal never
   // receives that contender's buildEnd or closeBundle callbacks.
-  await hooks(config, "options", ctx, {});
+  await hooks(config, "options", ctx, { plugins: config.plugins });
   try {
     await hooks(config, "buildStart", ctx);
   } catch (error) {
@@ -352,7 +389,7 @@ test("the real Vite child retains this invocation's receipt in HTML and releases
   }
 }, 25000);
 
-test("the actual same builder/environment refuses a contender before lifecycle hooks without disturbing its writer", async () => {
+test("the actual same builder/environment refuses a contending writer without disturbing its sibling", async () => {
   const { root, settings } = await fixture();
   const runner = join(root, "overlap-build.mjs");
   await writeFile(
@@ -411,13 +448,8 @@ await writeFile(resultPath,JSON.stringify({ownerStatus:owner.status,contenderSta
     expect(result.contenderStatus).toBe("rejected");
     expect(result.retryAfterClose).toBe("fulfilled");
     expect(result.environmentCount).toBe(1);
-    expect(result.trace).toMatchObject({
-      options: 2,
-      buildStarts: 1,
-      buildEnds: 1,
-      buildEndErrors: 0,
-      closes: 1,
-    });
+    expect(result.trace.options).toBe(2);
+    expect(result.trace.buildStarts).toBe(1);
     expect(result.receiptOutputs).toBe(4);
     expect(result.xmiExports).toBe(1);
     expect(result.active).toBe(0);
@@ -427,60 +459,132 @@ await writeFile(resultPath,JSON.stringify({ownerStatus:owner.status,contenderSta
   }
 }, 30000);
 
-test("an ordinary failed build keeps its reservation until its actual close", async () => {
-  const { root, settings } = await fixture();
-  const runner = join(root, "failed-close.mjs");
-  await writeFile(
-    runner,
-    `
-import {createBuilder} from ${JSON.stringify(import.meta.resolve("vite"))};
-import {createWebsiteConfig} from ${JSON.stringify(new URL("../../scripts/build/createWebsiteConfig.js", import.meta.url).href)};
-import {writeFile,readdir} from "node:fs/promises";
-const config=await createWebsiteConfig(${JSON.stringify(settings)});
-let entered,unblock,admitted,releaseOptions;
-const ready=new Promise(r=>entered=r),gate=new Promise(r=>unblock=r);
-const admission=new Promise(r=>admitted=r),optionsGate=new Promise(r=>releaseOptions=r);
-let starts=0,options=0;
-config.plugins.push({name:"fixture-failed-close",
-options:{order:"post",async handler(){if(++options===2){admitted();await optionsGate;}}},
-buildStart:{order:"post",sequential:true,handler(){if(++starts===1)throw Error("original failed cycle");}},
-buildEnd:{order:"post",sequential:true,async handler(error){if(error&&starts===1){entered();await gate;}}}});
-const builder=await createBuilder({...config,configFile:false,logLevel:"silent"});
+test("an ordinary failure's second native close cannot release a later writer", async () => {
+  const result = await nativeLifecycleScenario(`
+const firstClose=deferred(),releaseFirst=deferred(),secondStarted=deferred(),releaseSecond=deferred(),lateClose=deferred();
+let starts=0,closes=0;
+config.plugins.push({name:"fixture-double-close",
+buildStart:{order:"post",sequential:true,async handler(){if(++starts===1)throw Error("original first build failure");if(starts===2){secondStarted.resolve();await releaseSecond.promise;}}},
+closeBundle:{order:"post",sequential:true,async handler(){closes++;if(closes===1){firstClose.resolve();await releaseFirst.promise;}else if(closes===2)lateClose.resolve();}}});
+const builder=await builderFor();
 const first=builder.build(builder.environments.client);first.catch(()=>{});
-await ready;
+await firstClose.promise;
 const second=builder.build(builder.environments.client);second.catch(()=>{});
-// Either reservation refusal settles the contender, or the late options
-// observer proves it was incorrectly admitted before the old close callback.
-await Promise.race([admission,second.then(()=>{},()=>{})]);unblock();
-const [owner]=await Promise.allSettled([first]);releaseOptions();
-const [contender]=await Promise.allSettled([second]);
-let retry;
-if(contender.status==="rejected")[retry]=await Promise.allSettled([builder.build(builder.environments.client)]);
-const controls=await readdir(${JSON.stringify(join(root, ".sdlc/runtime/ontology-query-publications"))});
-await writeFile(${JSON.stringify(join(root, "failed-result.json"))},JSON.stringify({owner:owner.status,message:owner.reason?.message,contender:contender.status,retry:retry?.status,starts,active:controls.filter(n=>n.endsWith(".active")).length}));
-`,
-  );
-  try {
-    await promisify(execFile)(process.execPath, [runner], {
-      cwd: root,
-      timeout: 25000,
-      windowsHide: true,
-    });
-    const result = JSON.parse(
-      await readFile(join(root, "failed-result.json"), "utf8"),
-    );
-    expect(result.owner).toBe("rejected");
-    expect(result.message).toContain("original failed cycle");
-    expect(result.contender).toBe("rejected");
-    expect(result.retry).toBe("fulfilled");
-    expect(result.starts).toBe(2);
-    expect(result.active).toBe(0);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-}, 30000);
+await Promise.race([secondStarted.promise,second.then(()=>{throw Error("contender finished before start gate");},error=>{throw error;})]);
+const before=await active();releaseFirst.resolve();await lateClose.promise;
+const after=await active();releaseSecond.resolve();
+const [owner,contender]=await Promise.allSettled([first,second]);
+const receipt=JSON.parse(await readFile(settings.repositoryDirectory+"/.sdlc/runtime/policy-reports/full-ontology-build.json","utf8"));
+result={before,after,owner:owner.status,message:owner.reason?.message,contender:contender.status,outputs:receipt.outputs.length,active:await active(),closes};
+`);
+  expect(result).toMatchObject({
+    before: 1,
+    after: 1,
+    owner: "rejected",
+    contender: "fulfilled",
+    outputs: 4,
+    active: 0,
+  });
+  expect(result.message).toContain("original first build failure");
+}, 22000);
 
-test("native watch reserves its environment across successful, failed and recovered cycles", async () => {
+test.each(["renderStart", "generateBundle"])(
+  "native watch handles %s failure after successful buildEnd",
+  async (hook) => {
+    const verified = hook === "renderStart";
+    const result = await nativeLifecycleScenario(`
+let starts=0,successfulBuildEnds=0,errors=0,renderErrors=0;
+const verified=${JSON.stringify(verified)};
+const done=deferred();const messages=[];
+config.plugins.push({name:"fixture-output-failure",
+buildStart(){starts++;},buildEnd(error){if(!error)successfulBuildEnds++;},
+[${JSON.stringify(hook)}]:{order:"pre",handler(){if(starts===1)throw Error("original output-stage failure");}},
+renderError(error){renderErrors++;messages.push(error.message);},
+closeBundle:{order:"post",sequential:true,handler(){if(verified&&starts===2)done.resolve();}}});
+const builder=await builderFor(true),watcher=await builder.build(builder.environments.client);
+watcher.on("event",event=>{if(event.code==="ERROR"){errors++;messages.push(event.error.message);if(errors===1)writeFile(settings.sourceDirectory+"/ontology.html",'<!doctype html><html><head><title>Recovered</title></head><body>Recovered</body></html>');else if(!verified)done.resolve();}});
+await done.promise;await watcher.close();
+let receipt;
+try{receipt=JSON.parse(await readFile(settings.repositoryDirectory+"/.sdlc/runtime/policy-reports/full-ontology-build.json","utf8"));}catch(error){if(error.code!=="ENOENT")throw error;}
+const locks=(await readdir(settings.repositoryDirectory+"/.sdlc/runtime/policy-reports")).filter(name=>name.endsWith(".lock")).length;
+result={starts,successfulBuildEnds,errors,renderErrors,messages,outputs:receipt?.outputs.length,active:await active(),locks};
+`);
+    expect(
+      result.messages.some((message) =>
+        message.includes("original output-stage failure"),
+      ),
+    ).toBe(true);
+    if (verified) {
+      expect(result).toMatchObject({
+        starts: 2,
+        successfulBuildEnds: 2,
+        errors: 1,
+        renderErrors: 1,
+        outputs: 4,
+        active: 0,
+        locks: 0,
+      });
+    } else {
+      // Rolldown supplies neither renderError nor closeBundle for this failure.
+      // A later cycle must refuse promptly and preserve unverified custody.
+      expect(result).toMatchObject({
+        starts: 1,
+        successfulBuildEnds: 1,
+        errors: 2,
+        renderErrors: 0,
+        active: 1,
+        locks: 1,
+      });
+      expect(result.outputs).toBeUndefined();
+      expect(result.messages.at(-1)).toMatch(
+        /unverified.*custody|custody.*unverified/iu,
+      );
+    }
+  },
+  22000,
+);
+
+test("a competing native watcher reports ERROR without an unhandled rejection", async () => {
+  const result = await nativeLifecycleScenario(`
+const held=deferred(),release=deferred(),contenderError=deferred(),ownerClosed=deferred();
+const unhandled=[];process.on("unhandledRejection",error=>{unhandled.push(error.message);contenderError.resolve();});
+let starts=0,ownerWritten=false;
+config.plugins.push({name:"fixture-watcher-contention",buildStart:{order:"post",sequential:true,async handler(){if(++starts===1){held.resolve();await release.promise;}}},writeBundle(){ownerWritten=true;},closeBundle:{order:"post",sequential:true,handler(){if(ownerWritten)ownerClosed.resolve();}}});
+const builder=await builderFor(true),owner=await builder.build(builder.environments.client);
+await held.promise;
+const contender=await builder.build(builder.environments.client);let errors=0,message;
+contender.on("event",event=>{if(event.code==="ERROR"){errors++;message=event.error.message;contenderError.resolve();}});
+await contenderError.promise;const heldActive=await active();await contender.close();
+release.resolve();await ownerClosed.promise;await owner.close();
+result={unhandled,errors,message,heldActive,active:await active()};
+`);
+  expect(result).toMatchObject({
+    unhandled: [],
+    errors: 1,
+    heldActive: 1,
+    active: 0,
+  });
+  expect(result.message).toMatch(/publication|custody|active|reserved/iu);
+}, 22000);
+
+test("native watcher shutdown during pending close permits a clean later writer", async () => {
+  const result = await nativeLifecycleScenario(`
+const closing=deferred(),release=deferred(),closed=deferred();let closes=0;
+config.plugins.push({name:"fixture-shutdown-during-close",closeBundle:{order:"pre",sequential:true,async handler(){if(++closes===1){closing.resolve();await release.promise;}}}});
+config.plugins.push({name:"fixture-shutdown-settled",closeBundle:{order:"post",sequential:true,handler(){closed.resolve();}}});
+const builder=await builderFor(true),watcher=await builder.build(builder.environments.client);
+await closing.promise;const shutdown=watcher.close();const heldActive=await active();release.resolve();await closed.promise;await shutdown;
+const next=await builder.build(builder.environments.client);const done=deferred();let errors=0;
+next.on("event",event=>{if(event.code==="ERROR"){errors++;done.resolve();}if(event.code==="BUNDLE_END")done.resolve();});
+await done.promise;await next.close();
+// Vite does not await result.close; the post-close callback is the finalizer witness.
+while(await active())await new Promise(r=>setTimeout(r,10));
+result={heldActive,errors,active:await active()};
+`);
+  expect(result).toEqual({ heldActive: 1, errors: 0, active: 0 });
+}, 22000);
+
+test("native watch serializes successful, failed and recovered writer cycles", async () => {
   const { root, settings } = await fixture();
   const runner = join(root, "watch.mjs");
   await writeFile(
@@ -497,13 +601,13 @@ const errorMessages=[];
 const trace=[];
 const gate=new Promise(r=>unblock=r);
 let finished,failed;const done=new Promise((r,j)=>{finished=r;failed=j;});
-config.plugins.unshift({name:"fixture-watch-arrival",buildStart:{order:"pre",sequential:true,handler(){if(firstClosing)overlap=true;}}});
+config.plugins.unshift({name:"fixture-watch-arrival",buildStart:{order:"pre",sequential:true,handler(){if(firstClosing){overlap=true;unblock();}}}});
 config.plugins.push({name:"fixture-watch-lifecycle",
 options(){options++;watchMode=this.meta.watchMode;},
 buildStart:{order:"post",sequential:true,handler(){starts++;trace.push("start:"+starts);if(firstClosing)throw Error("next writer entered before prior finalization");if(starts===3)throw Error("original failed watch cycle");}},
 buildEnd(error){trace.push("buildEnd:"+starts+":"+(error?.message??"ok"));},
 closeBundle:{order:"pre",sequential:true,async handler(){trace.push("close-pre:"+starts);if(closes===0){firstClosing=true;await gate;firstClosing=false;}}}});
-config.plugins.push({name:"fixture-watch-settled",closeBundle:{order:"post",sequential:true,async handler(){closes++;trace.push("close-post:"+starts);}}});
+config.plugins.push({name:"fixture-watch-settled",closeBundle:{order:"post",sequential:true,handler(){closes++;trace.push("close-post:"+starts);if(starts===4)finished();}}});
 const builder=await createBuilder({...config,configFile:false,logLevel:"silent",build:{...config.build,watch:{buildDelay:20}}});
 const watcher=await builder.build(builder.environments.client);
 let ends=0;
@@ -511,9 +615,8 @@ watcher.on("event",async event=>{
  trace.push(event.code+":"+starts);
  if(event.code==="BUNDLE_END"){
   ends++;
-  if(ends===1){writeFile(page,original.replace("Fixture</body>","Changed</body>")).catch(failed);setTimeout(unblock,250);}
+  if(ends===1){writeFile(page,original.replace("Fixture</body>","Changed</body>")).catch(failed);}
   else if(ends===2){await writeFile(page,original.replace("Fixture</body>","Fail next</body>"));}
-  else if(ends===3){while(closes<4)await new Promise(r=>setTimeout(r,10));finished();}
  }
  if(event.code==="ERROR"){errors++;errorMessages.push(event.error.message);if(errors===1)writeFile(page,original.replace("Fixture</body>","Recovered</body>")).catch(failed);else failed(event.error);}
 });
@@ -570,11 +673,8 @@ test("a watch cycle can recover after a verified abort without a close callback"
     await hooks(config, "buildEnd", owner, primary);
     expect(await activeCount(root)).toBe(0);
     expect(release.mock.calls[0][1]).toBe(primary);
-    // Watch options runs only once. The reservation survives between cycles,
-    // including ERROR events that provide no result for the adapter to close.
-    await expect(hooks(config, "options", owner, {})).rejects.toThrow(
-      /reserved/u,
-    );
+    // Watch options runs once. Reuse its native writer across ERROR events
+    // that provide no result for the adapter to close.
     await hooks(config, "buildStart", owner);
     await hooks(config, "buildEnd", owner);
     await write(config, owner);
@@ -583,11 +683,6 @@ test("a watch cycle can recover after a verified abort without a close callback"
     expect(complete).toHaveBeenCalledTimes(1);
     expect(release).toHaveBeenCalledTimes(2);
     expect(release.mock.calls[1][1]).toBeUndefined();
-    await expect(hooks(config, "options", owner, {})).rejects.toThrow(
-      /reserved/u,
-    );
-    await hooks(config, "closeWatcher", owner);
-    await hooks(config, "options", owner, {});
     await hooks(config, "closeWatcher", owner);
   } finally {
     await cleanupOwners();
@@ -595,7 +690,7 @@ test("a watch cycle can recover after a verified abort without a close callback"
   }
 }, 20000);
 
-test("an interrupted native options reservation fails closed without durable custody and a fresh builder can recover", async () => {
+test("interrupted native options leaves no custody and the same or a fresh builder can recover", async () => {
   const { root, settings } = await fixture();
   const runner = join(root, "interrupted-options.mjs");
   await writeFile(
@@ -631,8 +726,7 @@ await writeFile(resultPath,JSON.stringify({first:first.status,firstMessage:first
     expect(result.first).toBe("rejected");
     expect(result.firstMessage).toContain("original prebuild options failure");
     expect(result.durableBeforeRetry).toBe(false);
-    expect(result.retry).toBe("rejected");
-    expect(result.retryMessage).toMatch(/reserved|unfinished/iu);
+    expect(result.retry).toBe("fulfilled");
     expect(result.recovered).toBe("fulfilled");
   } finally {
     await rm(root, { recursive: true, force: true });

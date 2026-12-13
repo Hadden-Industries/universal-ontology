@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { posix } from "node:path";
 
@@ -152,21 +153,26 @@ function custodyRecoveryError(primary, recovery) {
   );
 }
 
-/** Own generation and custody for each native Vite environment invocation.
- * A missing close callback leaves the full lock and publication token intact;
- * only this invocation's verified finalization/abort can release its custody.
- */
+/** Bind product lifecycle callbacks to their native Rolldown invocation. */
 export function ontologyAssetsPlugin({
   ontologySources,
   fullOntologyContext,
   publicationContext,
 }) {
-  const reservations = new WeakMap();
-  const currentCycle = (environment) => reservations.get(environment)?.cycle;
+  const name = "universal-ontology-generated-assets";
+  const bindingMarkers = new Set();
+
+  function bindingJson(receipt) {
+    return JSON.stringify(
+      createOntologyXmiDownloadBindings(receipt),
+    ).replaceAll("<", "\\u003c");
+  }
+
   function createCycle() {
     const { promise: settled, resolve: settle } = Promise.withResolvers();
     return { writesCompleted: false, settled, settle };
   }
+
   async function finish(invocation) {
     if (!invocation || invocation.closed || invocation.uncertain) return;
     if (invocation.finishing) return invocation.finishing;
@@ -193,145 +199,47 @@ export function ontologyAssetsPlugin({
         )
           throw custodyRecoveryError(invocation.primaryError, error);
         throw error;
+      } finally {
+        bindingMarkers.delete(invocation.bindingMarker);
+        invocation.settle();
       }
-    })().finally(() => invocation.settle());
+    })();
     return invocation.finishing;
   }
-  return {
-    name: "universal-ontology-generated-assets",
-    options: {
-      order: "post",
-      handler() {
-        if (!publicationContext && !fullOntologyContext) return;
-        if (reservations.has(this.environment))
-          throw new Error(
-            "Website build environment is reserved by an unfinished invocation. Wait for its verified close, or use a fresh builder after an interrupted preparation.",
-          );
-        // Rolldown runs options before constructing a build. A refusal here
-        // receives no contender buildEnd/close callbacks sharing this environment.
-        reservations.set(this.environment, {
-          watchMode: Boolean(this.meta?.watchMode),
-        });
-      },
-    },
-    transformIndexHtml: {
-      order: "post",
-      handler(_html, context) {
-        // The master page serves multiple ontology routes. Embed explicit build
-        // associations rather than inferring artifact availability from a URL.
-        return [
-          {
-            tag: "script",
-            attrs: { id: "ontology-xmi-exports", type: "application/json" },
-            children: JSON.stringify(
-              // During a build Vite invokes HTML transforms from its native
-              // environment's HTML generation hook; dev has no build receipt.
-              createOntologyXmiDownloadBindings(
-                context.bundle
-                  ? currentCycle(this.environment)?.receipt
-                  : undefined,
-              ),
-            ).replaceAll("<", "\\u003c"),
-            injectTo: "head",
-          },
-        ];
-      },
-    },
-    buildStart: {
-      order: "pre",
-      sequential: true,
-      async handler() {
-        let reservation = reservations.get(this.environment);
-        if (!publicationContext && !fullOntologyContext) {
-          reservation = { watchMode: false };
-          reservations.set(this.environment, reservation);
-        } else if (!reservation) {
-          throw new Error(
-            "Website generation requires its native options reservation.",
-          );
-        }
-        while (reservation.watchMode && reservation.cycle) {
-          const previous = reservation.cycle;
-          // A watcher receives options once, then starts multiple cycles.
-          // Its next cycle waits for any in-flight close of the preceding one.
-          await previous.settled;
-          if (reservation.cycle !== previous) continue;
-          if (!previous.closed)
-            throw new Error(
-              "The preceding website watch cycle has unverified custody. Inspect its retained evidence before starting a fresh watcher.",
-            );
-          reservation.cycle = undefined;
-        }
-        const invocation = (reservation.cycle ??= createCycle());
-        invocation.writesCompleted = false;
-        try {
-          if (publicationContext) {
-            await assertWebsiteSourceOutputSeparation(publicationContext);
-            invocation.publication ??= await beginOntologyQueryPublication({
-              producer: "website",
-              ...publicationContext,
-            });
-          }
-          if (fullOntologyContext)
-            invocation.fullState ??=
-              await beginFullOntologyBuild(fullOntologyContext);
-          const assets = await createOntologyBuildAssets({
-            ontologySources,
-            fullOntologyContext: fullOntologyContext
-              ? {
-                  ...fullOntologyContext,
-                  onReceipt: (value) => {
-                    invocation.receipt = value;
-                  },
-                }
-              : undefined,
-          });
-          if (fullOntologyContext)
-            await checkFullOntologyOutputPaths(
-              fullOntologyContext,
-              assets.keys(),
-            );
-          for (const [fileName, source] of assets)
-            this.emitFile({ type: "asset", fileName, source });
-        } catch (error) {
-          invocation.primaryError = error;
-          await finish(invocation);
-          throw error;
-        }
-      },
-    },
-    async buildEnd(error) {
-      const invocation = currentCycle(this.environment);
-      if (error && invocation) {
-        invocation.primaryError ??= error;
-        await finish(invocation);
-      }
-    },
-    renderError(error) {
-      const invocation = currentCycle(this.environment);
-      if (invocation) invocation.primaryError ??= error;
-    },
-    // Vite calls close even when bundle.write fails. This ordered sentinel runs
-    // only after the preceding output writers completed successfully.
-    writeBundle: {
-      order: "post",
-      sequential: true,
-      handler() {
-        const invocation = currentCycle(this.environment);
-        if (invocation) invocation.writesCompleted = true;
-      },
-    },
-    closeBundle: {
-      order: "post",
-      sequential: true,
-      async handler() {
-        const reservation = reservations.get(this.environment);
-        if (!reservation) return;
-        const invocation = reservation.cycle;
-        if (invocation?.uncertain) return;
+
+  async function waitForWatchClose(previous, closeExpected) {
+    if (!previous || previous.closed) return;
+    const uncertainty = () =>
+      new Error(
+        "The preceding website watch cycle has unverified custody. Inspect its retained evidence before starting a fresh watcher.",
+      );
+    if (previous.uncertain || (!closeExpected && !previous.finishing))
+      throw uncertainty();
+    let timeout;
+    try {
+      await Promise.race([
+        previous.settled,
+        new Promise((resolve, reject) => {
+          timeout = setTimeout(() => reject(uncertainty()), 30000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timeout);
+    }
+    if (!previous.closed) throw uncertainty();
+  }
+
+  function nativeWriter(watchMode) {
+    let cycle;
+    let pendingClose;
+    let precedingWriter;
+
+    async function finalize(invocation) {
+      if (!invocation || invocation.closed || invocation.uncertain) return;
+      invocation.finalizing ??= (async () => {
         let finalizationError;
         if (
-          invocation?.fullState &&
+          invocation.fullState &&
           invocation.writesCompleted &&
           !invocation.primaryError
         ) {
@@ -346,19 +254,153 @@ export function ontologyAssetsPlugin({
           }
         }
         await finish(invocation);
-        // A failed buildEnd may already have completed durable cleanup.
-        // Keep the reservation until its own close callback reaches this point.
-        if (!reservation.watchMode) reservations.delete(this.environment);
         if (finalizationError) throw finalizationError;
+      })();
+      return invocation.finalizing;
+    }
+
+    return {
+      name,
+      buildStart: {
+        order: "pre",
+        sequential: true,
+        async handler() {
+          const previous = pendingClose ?? precedingWriter;
+          if (!cycle || watchMode) cycle = createCycle();
+          const invocation = cycle;
+          invocation.writesCompleted = false;
+          try {
+            if (watchMode) {
+              await waitForWatchClose(previous, pendingClose === previous);
+              precedingWriter = invocation;
+            }
+            if (publicationContext) {
+              await assertWebsiteSourceOutputSeparation(publicationContext);
+              invocation.publication ??= await beginOntologyQueryPublication({
+                producer: "website",
+                ...publicationContext,
+              });
+            }
+            if (fullOntologyContext)
+              invocation.fullState ??=
+                await beginFullOntologyBuild(fullOntologyContext);
+            const assets = await createOntologyBuildAssets({
+              ontologySources,
+              fullOntologyContext: fullOntologyContext
+                ? {
+                    ...fullOntologyContext,
+                    onReceipt: (value) => {
+                      invocation.receipt = value;
+                    },
+                  }
+                : undefined,
+            });
+            if (fullOntologyContext)
+              await checkFullOntologyOutputPaths(
+                fullOntologyContext,
+                assets.keys(),
+              );
+            for (const [fileName, source] of assets)
+              this.emitFile({ type: "asset", fileName, source });
+            if (invocation.receipt) {
+              // Vite supplies the actual bundle to HTML transforms. Carry the
+              // binding in that bundle and remove it before output is written.
+              invocation.bindingMarker ??= ".uo-xmi-bindings-" + randomUUID();
+              bindingMarkers.add(invocation.bindingMarker);
+              this.emitFile({
+                type: "asset",
+                fileName: invocation.bindingMarker,
+                source: bindingJson(invocation.receipt),
+              });
+            }
+          } catch (error) {
+            invocation.primaryError = error;
+            await finish(invocation);
+            throw error;
+          }
+        },
+      },
+      async buildEnd(error) {
+        if (error && cycle) {
+          cycle.primaryError ??= error;
+          await finish(cycle);
+        }
+      },
+      async renderError(error) {
+        if (!cycle) return;
+        cycle.primaryError ??= error;
+        if (watchMode) {
+          if (pendingClose === cycle) pendingClose = undefined;
+          await finish(cycle);
+        }
+      },
+      generateBundle: {
+        order: "post",
+        handler(_options, bundle, isWrite) {
+          if (cycle?.bindingMarker) delete bundle[cycle.bindingMarker];
+          if (watchMode && isWrite === false) pendingClose = cycle;
+        },
+      },
+      // Vite closes even when bundle.write fails. Only a completed write can
+      // qualify the full-ontology output for receipt sealing.
+      writeBundle: {
+        order: "post",
+        sequential: true,
+        handler() {
+          if (cycle) cycle.writesCompleted = true;
+          if (watchMode) pendingClose = cycle;
+        },
+      },
+      closeBundle: {
+        order: "post",
+        sequential: true,
+        async handler(error) {
+          // A watcher closes the actual successful result asynchronously.
+          // Keep that result associated with its completed output cycle.
+          const invocation = watchMode && !error ? pendingClose : cycle;
+          if (!invocation) return;
+          if (error) invocation.primaryError ??= error;
+          await finalize(invocation);
+          if (pendingClose === invocation) pendingClose = undefined;
+        },
+      },
+    };
+  }
+
+  return {
+    ...nativeWriter(false),
+    options: {
+      order: "post",
+      handler(options) {
+        if (!publicationContext && !fullOntologyContext) return;
+        // The supplier consumes the options returned for each native build or
+        // watcher. Fresh hooks keep later callbacks on their original writer.
+        const writer = nativeWriter(Boolean(this.meta?.watchMode));
+        return {
+          ...options,
+          plugins: options.plugins.map((plugin) =>
+            plugin?.name === name ? writer : plugin,
+          ),
+        };
       },
     },
-    closeWatcher() {
-      const reservation = reservations.get(this.environment);
-      if (
-        reservation?.watchMode &&
-        (!reservation.cycle || reservation.cycle.closed)
-      )
-        reservations.delete(this.environment);
+    transformIndexHtml: {
+      order: "post",
+      handler(_html, context) {
+        const bundle = context.bundle ?? {};
+        const marker = Object.keys(bundle).find((path) =>
+          bindingMarkers.has(path),
+        );
+        const source = marker ? bundle[marker]?.source : undefined;
+        return [
+          {
+            tag: "script",
+            attrs: { id: "ontology-xmi-exports", type: "application/json" },
+            children: typeof source === "string" ? source : bindingJson(),
+            injectTo: "head",
+          },
+        ];
+      },
     },
   };
 }

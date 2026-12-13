@@ -1,8 +1,8 @@
-import { dirname, parse, resolve, sep } from "node:path";
+import { resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertOntologyQueryPublicationAllowed } from "./ontologyQueryPublicationOwnership.js";
 import {
-  ontologyPublicationPathContains,
+  ontologyPublicationPathTraverses,
   ontologyPublicationPathsOverlap,
 } from "./ontologyPublicationPathIdentity.js";
 
@@ -10,23 +10,11 @@ const LOCAL_ONTOLOGY_QUERY_ARTIFACT_DIRECTORY = "query-artifacts";
 export const LOCAL_ONTOLOGY_QUERY_ARTIFACT_ROOT = `${LOCAL_ONTOLOGY_QUERY_ARTIFACT_DIRECTORY}/v1`;
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 
-function pathDepth(path) {
-  return path.slice(parse(path).root.length).split(sep).filter(Boolean).length;
-}
-
-async function lexicalContains(parent, child) {
-  if (
+function lexicalContains(parent, child) {
+  return (
     parent === child ||
     child.startsWith(parent.endsWith(sep) ? parent : parent + sep)
-  )
-    return true;
-  const steps = pathDepth(child) - pathDepth(parent);
-  if (steps <= 0) return false;
-  // Inspect the candidate prefix before following redirected descendants.
-  // Native containment accounts for casing and directory aliases.
-  let ancestor = child;
-  for (let depth = steps; depth > 0; depth--) ancestor = dirname(ancestor);
-  return ontologyPublicationPathContains(parent, ancestor);
+  );
 }
 
 async function assertSeparateTrees(
@@ -39,12 +27,11 @@ async function assertSeparateTrees(
   const lexicalOutput = resolve(outputDirectory);
   const lexicalProtected = resolve(protectedDirectory);
   if (
-    (await lexicalContains(lexicalProtected, lexicalOutput)) ||
-    (await lexicalContains(lexicalOutput, lexicalProtected))
-  )
-    throw new Error(message);
-  if (
-    await ontologyPublicationPathsOverlap(outputDirectory, protectedDirectory)
+    lexicalContains(lexicalProtected, lexicalOutput) ||
+    lexicalContains(lexicalOutput, lexicalProtected) ||
+    (await ontologyPublicationPathsOverlap(lexicalOutput, lexicalProtected)) ||
+    (await ontologyPublicationPathTraverses(lexicalProtected, lexicalOutput)) ||
+    (await ontologyPublicationPathTraverses(lexicalOutput, lexicalProtected))
   )
     throw new Error(message);
 }
