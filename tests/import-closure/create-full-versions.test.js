@@ -9,6 +9,7 @@ import {
   cp,
   open,
   lstat,
+  readdir,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
@@ -702,6 +703,79 @@ test("linked report directories and ontology families are refused without touchi
       "Linked ontology source path",
     );
   }));
+
+test("default standalone refuses a linked runtime control path before any write permission is needed", async () =>
+  fixture(async ({ repositoryDirectory, outputDirectory }) => {
+    const outside = join(repositoryDirectory, "outside-controls");
+    await mkdir(outside);
+    await writeFile(join(outside, "sentinel.txt"), "retained outside controls");
+    await mkdir(join(repositoryDirectory, ".sdlc"));
+    await symlink(
+      outside,
+      join(repositoryDirectory, ".sdlc/runtime"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const producer = new URL(
+      "../../scripts/createFullVersions.js",
+      import.meta.url,
+    ).href;
+    const script = `const {createFullVersions}=await import(${JSON.stringify(producer)}); try { await createFullVersions({repositoryDirectory:${JSON.stringify(repositoryDirectory)}}); } catch(error) { console.error(JSON.stringify({message:error.message,code:error.code})); process.exitCode=2; }`;
+    await expect(
+      promisify(execFile)(
+        process.execPath,
+        [
+          "--permission",
+          "--allow-fs-read=*",
+          "--input-type=module",
+          "--eval",
+          script,
+        ],
+        { windowsHide: true },
+      ),
+    ).rejects.toMatchObject({
+      code: 2,
+      stderr: expect.stringMatching(
+        /Linked full ontology path:.*[\\/]+\.sdlc[\\/]+runtime/iu,
+      ),
+    });
+    expect(await readdir(outside)).toEqual(["sentinel.txt"]);
+    expect(await readFile(join(outside, "sentinel.txt"), "utf8")).toBe(
+      "retained outside controls",
+    );
+    await expect(access(outputDirectory)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  }));
+
+test.each(["", "nested-report"])(
+  "standalone refuses report directory inside private ownership metadata before custody (%s)",
+  async (suffix) =>
+    fixture(async ({ options, repositoryDirectory, outputDirectory }) => {
+      const controls = join(
+        repositoryDirectory,
+        ".sdlc/runtime/ontology-query-publications",
+      );
+      await mkdir(controls, { recursive: true });
+      await writeFile(
+        join(controls, "sentinel.txt"),
+        "retained private controls",
+      );
+      const reportDirectory = join(controls, suffix);
+      await expect(
+        createFullVersions({ ...options, reportDirectory }),
+      ).rejects.toThrow(/report.*private ownership metadata/iu);
+      expect(await readdir(controls)).toEqual(["sentinel.txt"]);
+      expect(await readFile(join(controls, "sentinel.txt"), "utf8")).toBe(
+        "retained private controls",
+      );
+      await expect(
+        access(join(reportDirectory, "full-ontology-build.json")),
+      ).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(access(outputDirectory)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    }),
+);
 
 test("mapper normalizes caller paths and rejects competing historical version identities", async () =>
   fixture(async ({ options, put, repositoryDirectory }) => {

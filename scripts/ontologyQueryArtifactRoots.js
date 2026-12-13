@@ -140,6 +140,7 @@ export async function assertPublicOntologyOutputDestination({
   outputDirectory,
   repositoryRoot: suppliedRoot,
   sourceDirectory,
+  reportDirectory,
 }) {
   const root = suppliedRoot ?? repositoryRoot;
   const inspection = createOntologyPublicationPathInspection();
@@ -169,5 +170,6 @@ export async function assertPublicOntologyOutputDestination({
     outputDirectory,
     repositoryRoot: suppliedRoot,
     sourceDirectory,
+    reportDirectory,
   });
 }

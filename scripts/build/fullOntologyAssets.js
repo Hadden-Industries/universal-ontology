@@ -35,6 +35,8 @@ import { writeVerifiedOntology } from "../ontology/atomicOntologyWriter.js";
 import { exportOntologyUmlXmi } from "../uml/exportOntologyUmlXmi.js";
 import { UML_METADATA_CONTRACT } from "../uml/umlMetadataContract.js";
 import { OasisXmlCatalogIRIMapper } from "../ontology/oasisXmlCatalogIRIMapper.js";
+import { inspectOntologyPublicationPath } from "../ontologyPublicationPathIdentity.js";
+import { releaseOntologyQueryPublication } from "../ontologyQueryPublicationOwnership.js";
 import { renderOntologyAssetsWithWorkers } from "./ontologyAssetWorkerPool.js";
 import { inventorySourceTree, resolveOutputPath } from "./sourceInventory.js";
 import { PUBLIC_ONTOLOGY_ROOT_IRI as PUBLIC_ROOT } from "./ontologyPublication.js";
@@ -666,11 +668,28 @@ export async function verifyFullOntologyBuild(options) {
   return receipt;
 }
 
-/** Reserve the receipt and exact predecessor destination before preparing assets. */
-export async function beginFullOntologyBuild(options) {
+/** Resolve and check the full writer's destinations before taking any reservation. */
+export async function inspectFullOntologyBuildDestinations(options) {
   const ctx = context(options);
   await containedPath(ctx.reportRoot, ctx.reportDirectory);
   await containedPath(ctx.outputDirectory, ctx.outputDirectory);
+  const report = await inspectOntologyPublicationPath(ctx.reportDirectory);
+  if (report.kind !== "directory" && report.kind !== "missing")
+    throw new Error(
+      `Full ontology report path must be a directory: ${ctx.reportDirectory}`,
+    );
+  if (report.physicalPath !== ctx.reportDirectory)
+    throw new Error(
+      `Linked full ontology report directory: ${ctx.reportDirectory}`,
+    );
+  return ctx;
+}
+
+const admissionRollbackFailed = "FULL_ONTOLOGY_ADMISSION_ROLLBACK_FAILED";
+
+/** Reserve the receipt and exact predecessor destination before preparing assets. */
+export async function beginFullOntologyBuild(options) {
+  const ctx = await inspectFullOntologyBuildDestinations(options);
   await mkdir(ctx.reportDirectory, { recursive: true });
   if ((await realpath(ctx.reportDirectory)) !== ctx.reportDirectory)
     throw new Error(
@@ -753,7 +772,17 @@ export async function beginFullOntologyBuild(options) {
     }
     return state;
   } catch (error) {
-    await endFullOntologyBuild(state, error);
+    try {
+      await endFullOntologyBuild(state);
+    } catch (cleanup) {
+      const failure = new AggregateError(
+        [error, cleanup],
+        `${error.message}. Full ontology reservation cleanup failed with ${cleanup.message}`,
+        { cause: cleanup },
+      );
+      failure.code = admissionRollbackFailed;
+      throw failure;
+    }
     throw error;
   }
 }
@@ -835,27 +864,36 @@ export async function checkFullOntologyOutputPaths(options, paths) {
 }
 
 /** Close owned handles and retain reservations when cleanup cannot be verified. */
-export async function endFullOntologyBuild(state, primaryError) {
-  try {
-    const closed = await Promise.allSettled(
-      state.locks.map(({ handle }) => handle.close()),
-    );
-    const failures = closed
-      .filter(({ status }) => status === "rejected")
-      .map(({ reason }) => reason);
-    if (failures.length)
-      throw new AggregateError(
-        failures,
-        "Full ontology lock handles did not close.",
-      );
-    // Keep the predecessor excluded until the report reservation is removed.
-    for (const { path } of state.locks) await rm(path);
-  } catch (error) {
-    if (!primaryError) throw error;
+export async function endFullOntologyBuild(state) {
+  const closed = await Promise.allSettled(
+    state.locks.map(({ handle }) => handle.close()),
+  );
+  const failures = closed
+    .filter(({ status }) => status === "rejected")
+    .map(({ reason }) => reason);
+  if (failures.length)
     throw new AggregateError(
-      [primaryError, error],
-      `${primaryError.message}. Full ontology reservation cleanup failed with ${error.message}`,
-      { cause: error },
+      failures,
+      "Full ontology lock handles did not close.",
     );
-  }
+  // Keep the predecessor excluded until the report reservation is removed.
+  for (const { path } of state.locks) await rm(path);
+}
+
+/** Keep public custody when admission or release leaves unverified full-build locks. */
+export async function releaseFullOntologyPublication(
+  custody,
+  state,
+  primaryError,
+) {
+  if (primaryError?.code === admissionRollbackFailed) return;
+  await releaseOntologyQueryPublication(
+    {
+      async release() {
+        if (state) await endFullOntologyBuild(state);
+        await custody.release();
+      },
+    },
+    primaryError,
+  );
 }

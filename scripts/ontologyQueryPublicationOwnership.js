@@ -125,6 +125,18 @@ async function exists(path) {
   }
 }
 
+async function unlinkedOwnershipDirectory(root) {
+  const control = directory(root);
+  for (let path = control; path !== root; path = dirname(path)) {
+    const observed = await exists(path);
+    if (observed && (!observed.isDirectory() || observed.isSymbolicLink()))
+      throw new Error(
+        `Unverified linked or non-directory publication ownership path: ${path}`,
+      );
+  }
+  return control;
+}
+
 async function claims(root) {
   let entries;
   try {
@@ -366,7 +378,13 @@ async function checkLegacy(producer, target, root, records) {
 }
 
 async function inspectAdmission(
-  { producer, outputDirectory, repositoryRoot, sourceDirectory },
+  {
+    producer,
+    outputDirectory,
+    repositoryRoot,
+    sourceDirectory,
+    reportDirectory,
+  },
   checkActive,
 ) {
   if (!["local", "website"].includes(producer))
@@ -379,9 +397,16 @@ async function inspectAdmission(
   const target = await inspectOntologyPublicationPath(outputDirectory);
   if (!["directory", "missing"].includes(target.kind))
     throw new Error("Publication output must be a directory.");
-  const control = directory(root);
+  const control = await unlinkedOwnershipDirectory(root);
   if (await ontologyPublicationPathsOverlap(outputDirectory, control))
     throw new Error("Publication output overlaps private ownership metadata.");
+  if (
+    reportDirectory != null &&
+    (await ontologyPublicationPathContains(control, reportDirectory))
+  )
+    throw new Error(
+      "Full ontology report directory overlaps private ownership metadata.",
+    );
   if (
     producer === "website" &&
     sourceDirectory &&

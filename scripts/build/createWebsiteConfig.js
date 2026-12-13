@@ -11,7 +11,8 @@ import {
   beginFullOntologyBuild,
   checkFullOntologyOutputPaths,
   completeFullOntologyBuild,
-  endFullOntologyBuild,
+  inspectFullOntologyBuildDestinations,
+  releaseFullOntologyPublication,
 } from "./fullOntologyAssets.js";
 import { inventorySourceTree } from "./sourceInventory.js";
 import { assertPublicOntologyOutputDestination } from "../ontologyQueryArtifactRoots.js";
@@ -19,10 +20,7 @@ import {
   inspectOntologyPublicationPath,
   sameOntologyPublicationPath,
 } from "../ontologyPublicationPathIdentity.js";
-import {
-  beginOntologyQueryPublication,
-  releaseOntologyQueryPublication,
-} from "../ontologyQueryPublicationOwnership.js";
+import { beginOntologyQueryPublication } from "../ontologyQueryPublicationOwnership.js";
 import {
   createContentAwareStaticCopyTargets,
   globalHeadPlugin,
@@ -56,6 +54,7 @@ async function prepareWebsite({
       outputDirectory: directory,
       repositoryRoot: repositoryDirectory,
       sourceDirectory,
+      reportDirectory,
     });
     if (
       requireEmptyOutput &&
@@ -334,15 +333,19 @@ export async function buildWebsite({
     );
 
   await website.checkVitePaths(config);
+  const fullContext = await inspectFullOntologyBuildDestinations(
+    website.fullContext,
+  );
   website.bindStaticTargets(config.root);
   publication.config = config;
   const custody = await beginOntologyQueryPublication({
     producer: "website",
     ...website.publicationContext,
+    reportDirectory: fullContext.reportDirectory,
   });
   let primary;
   try {
-    publication.fullBuild = await beginFullOntologyBuild(website.fullContext);
+    publication.fullBuild = await beginFullOntologyBuild(fullContext);
     const written = await builder.build(environment);
     if (!publication.receipt)
       throw new Error("Website publication did not generate a build receipt.");
@@ -352,14 +355,9 @@ export async function buildWebsite({
     primary = error;
     throw error;
   } finally {
-    await releaseOntologyQueryPublication(
-      {
-        async release() {
-          if (publication.fullBuild)
-            await endFullOntologyBuild(publication.fullBuild);
-          await custody.release();
-        },
-      },
+    await releaseFullOntologyPublication(
+      custody,
+      publication.fullBuild,
       primary,
     );
   }

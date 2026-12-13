@@ -6,15 +6,13 @@ import {
   beginFullOntologyBuild,
   createFullOntologyAssets,
   completeFullOntologyBuild,
-  endFullOntologyBuild,
   checkFullOntologyOutputPaths,
+  inspectFullOntologyBuildDestinations,
+  releaseFullOntologyPublication,
 } from "./build/fullOntologyAssets.js";
 import { resolveOutputPath } from "./build/sourceInventory.js";
 import { assertPublicOntologyOutputDestination } from "./ontologyQueryArtifactRoots.js";
-import {
-  beginOntologyQueryPublication,
-  releaseOntologyQueryPublication,
-} from "./ontologyQueryPublicationOwnership.js";
+import { beginOntologyQueryPublication } from "./ontologyQueryPublicationOwnership.js";
 
 /** Generate the same discovered dated full sets as the website build; stop without a receipt on failure. */
 export async function createFullVersions({
@@ -23,20 +21,17 @@ export async function createFullVersions({
   outputDirectory,
   reportDirectory,
 } = {}) {
-  const context = {
-    repositoryDirectory,
-    sourceDirectory: resolve(
-      sourceDirectory ?? resolve(repositoryDirectory, "src"),
-    ),
-    outputDirectory: resolve(
-      outputDirectory ?? resolve(repositoryDirectory, "dist"),
-    ),
+  const context = await inspectFullOntologyBuildDestinations({
+    repositoryDirectory: resolve(repositoryDirectory),
+    sourceDirectory,
+    outputDirectory,
     reportDirectory,
-  };
+  });
   const publicOutput = {
-    repositoryRoot: repositoryDirectory,
+    repositoryRoot: context.repositoryDirectory,
     sourceDirectory: context.sourceDirectory,
     outputDirectory: context.outputDirectory,
+    reportDirectory: context.reportDirectory,
   };
   await assertPublicOntologyOutputDestination(publicOutput);
   const custody = await beginOntologyQueryPublication({
@@ -61,15 +56,7 @@ export async function createFullVersions({
     primary = error;
     throw error;
   } finally {
-    await releaseOntologyQueryPublication(
-      {
-        async release() {
-          if (state) await endFullOntologyBuild(state);
-          await custody.release();
-        },
-      },
-      primary,
-    );
+    await releaseFullOntologyPublication(custody, state, primary);
   }
 }
 

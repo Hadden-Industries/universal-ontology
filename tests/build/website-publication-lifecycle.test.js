@@ -198,7 +198,8 @@ await buildWebsite(settings);const previous=await readFile(receiptPath(),"utf8")
 const entered=deferred(),release=deferred();let sourceReads=0,outputWrites=0;
 state.beforeRead=async path=>{if(String(path).startsWith(settings.sourceDirectory)){sourceReads++;if(sourceReads===1){entered.resolve();await release.promise;}}};
 state.beforeWrite=path=>{if(String(path).startsWith(settings.outputDirectory))outputWrites++;};
-const ownerFn=${JSON.stringify(ownerKind)}==="website"?buildWebsite:createFullVersions,otherFn=${JSON.stringify(ownerKind)}==="website"?createFullVersions:buildWebsite;
+const standalone=options=>createFullVersions({...options,repositoryDirectory:""});
+const ownerFn=${JSON.stringify(ownerKind)}==="website"?buildWebsite:standalone,otherFn=${JSON.stringify(ownerKind)}==="website"?standalone:buildWebsite;
 const owner=ownerFn(settings);owner.catch(()=>{});
 await Promise.race([entered.promise,owner.then(()=>{throw Error("Owner missed native source/pre-write gate");},error=>{throw error;})]);
 const tokenRoot=settings.repositoryDirectory+"/.sdlc/runtime/ontology-query-publications";
@@ -370,6 +371,44 @@ result={message,afterFailure,sentinel,outputs:(await receipt()).outputs.length,.
   });
   expect(result.message).toContain("missing.js");
 }, 26000);
+
+test.each(["website", "standalone"])(
+  "failed %s admission rollback retains both locks and public custody without writing",
+  async (kind) => {
+    const result = await nativeLifecycleScenario(
+      `
+await buildWebsite(settings);await writeFile(settings.outputDirectory+"/sentinel.txt","prior-output");
+const before=await inventory(settings.outputDirectory),invalid='{"schemaVersion":-1}';
+await writeFile(receiptPath(),invalid);const nativeBuildsBefore=state.buildCalls;
+let sourceReads=0,outputWrites=0;state.beforeRead=path=>{if(String(path).startsWith(settings.sourceDirectory))sourceReads++;};
+state.beforeWrite=path=>{if(String(path).startsWith(settings.outputDirectory))outputWrites++;};
+state.denyCleanup=true;state.cleanupError=Object.assign(new Error("native rollback lock removal denied"),{code:"EACCES"});
+let captured;try{await ${kind === "website" ? "buildWebsite" : "createFullVersions"}(settings);}catch(error){captured=error;}
+const messages=[],seen=new Set();function visit(error){if(!error||seen.has(error))return;seen.add(error);messages.push(error.message);visit(error.cause);for(const nested of error.errors??[])visit(nested);}visit(captured);
+// Inspect the failed owner's retained state. Never start a competing writer
+// merely because a broken rollback may already have dropped its public token.
+result={messages,sourceReads,outputWrites,nativeBuilds:state.buildCalls-nativeBuildsBefore,outputUnchanged:isDeepStrictEqual(before,await inventory(settings.outputDirectory)),receiptUnchanged:invalid===await readFile(receiptPath(),"utf8"),...await custody()};
+`,
+      { denyCleanup: true, observeReads: true, observeVite: true },
+    );
+    expect(result).toMatchObject({
+      sourceReads: 0,
+      outputWrites: 0,
+      nativeBuilds: 0,
+      outputUnchanged: true,
+      receiptUnchanged: true,
+      active: 1,
+      locks: 2,
+    });
+    expect(result.messages).toEqual(
+      expect.arrayContaining([
+        "Invalid prior full ontology ownership receipt",
+        "native rollback lock removal denied",
+      ]),
+    );
+  },
+  26000,
+);
 
 test("denied native lock deletion retains recovery custody and the original build error", async () => {
   const result = await nativeLifecycleScenario(
