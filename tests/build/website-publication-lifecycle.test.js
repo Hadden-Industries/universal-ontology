@@ -89,11 +89,13 @@ import {rm as actual} from "node:fs/promises";
 import {readFile as actualRead} from "node:fs/promises";
 import {rename as actualRename} from "node:fs/promises";
 import {writeFile as actualWrite} from "node:fs/promises";
+import {open as actualOpen} from "node:fs/promises";
 import {state} from ${JSON.stringify(controlUrl)};
 export async function rm(path,...args){if(state.denyCleanup&&String(path).includes("full-build-")&&String(path).endsWith(".lock")){state.denials=(state.denials??0)+1;throw state.cleanupError;}return actual(path,...args);}
 export async function readFile(path,...args){await state.beforeRead?.(path);return actualRead(path,...args);}
 export async function rename(from,to){await state.beforeRename?.(from,to);return actualRename(from,to);}
 export async function writeFile(path,...args){await state.beforeWrite?.(path);return actualWrite(path,...args);}
+export async function open(path,...args){const handle=await actualOpen(path,...args);if(state.captureActiveHandles&&String(path).endsWith(".active"))(state.activeHandles??=[]).push(handle);return handle;}
 `,
   );
   const runner = join(root, "native-scenario.mjs");
@@ -382,12 +384,12 @@ const before=await inventory(settings.outputDirectory),invalid='{"schemaVersion"
 await writeFile(receiptPath(),invalid);const nativeBuildsBefore=state.buildCalls;
 let sourceReads=0,outputWrites=0;state.beforeRead=path=>{if(String(path).startsWith(settings.sourceDirectory))sourceReads++;};
 state.beforeWrite=path=>{if(String(path).startsWith(settings.outputDirectory))outputWrites++;};
-state.denyCleanup=true;state.cleanupError=Object.assign(new Error("native rollback lock removal denied"),{code:"EACCES"});
+state.captureActiveHandles=true;state.denyCleanup=true;state.cleanupError=Object.assign(new Error("native rollback lock removal denied"),{code:"EACCES"});
 let captured;try{await ${kind === "website" ? "buildWebsite" : "createFullVersions"}(settings);}catch(error){captured=error;}
 const messages=[],seen=new Set();function visit(error){if(!error||seen.has(error))return;seen.add(error);messages.push(error.message);visit(error.cause);for(const nested of error.errors??[])visit(nested);}visit(captured);
 // Inspect the failed owner's retained state. Never start a competing writer
 // merely because a broken rollback may already have dropped its public token.
-result={messages,sourceReads,outputWrites,nativeBuilds:state.buildCalls-nativeBuildsBefore,outputUnchanged:isDeepStrictEqual(before,await inventory(settings.outputDirectory)),receiptUnchanged:invalid===await readFile(receiptPath(),"utf8"),...await custody()};
+result={messages,sourceReads,outputWrites,activeHandleFds:(state.activeHandles??[]).map(handle=>handle.fd),nativeBuilds:state.buildCalls-nativeBuildsBefore,outputUnchanged:isDeepStrictEqual(before,await inventory(settings.outputDirectory)),receiptUnchanged:invalid===await readFile(receiptPath(),"utf8"),...await custody()};
 `,
       { denyCleanup: true, observeReads: true, observeVite: true },
     );
@@ -399,6 +401,7 @@ result={messages,sourceReads,outputWrites,nativeBuilds:state.buildCalls-nativeBu
       receiptUnchanged: true,
       active: 1,
       locks: 2,
+      activeHandleFds: [-1],
     });
     expect(result.messages).toEqual(
       expect.arrayContaining([
@@ -414,13 +417,13 @@ test("denied native lock deletion retains recovery custody and the original buil
   const result = await nativeLifecycleScenario(
     `
 await writeFile(settings.sourceDirectory+"/ontology.html",'<!doctype html><html><head><title>Failure</title></head><body><script type="module" src="./missing.js"></script></body></html>');
-state.denyCleanup=true;state.cleanupError=Object.assign(new Error("native full lock removal denied"),{code:"EACCES"});
+state.captureActiveHandles=true;state.denyCleanup=true;state.cleanupError=Object.assign(new Error("native full lock removal denied"),{code:"EACCES"});
 let captured;try{await buildWebsite(settings);}catch(error){captured=error;}
-result={message:captured?.message,cause:captured?.cause?.message,errors:captured?.errors?.map(e=>e.message),denials:state.denials,...await custody()};
+result={message:captured?.message,cause:captured?.cause?.message,errors:captured?.errors?.map(e=>e.message),denials:state.denials,activeHandleFds:(state.activeHandles??[]).map(handle=>handle.fd),...await custody()};
 `,
     { denyCleanup: true },
   );
-  expect(result).toMatchObject({ active: 1, locks: 2 });
+  expect(result).toMatchObject({ active: 1, locks: 2, activeHandleFds: [-1] });
   expect(
     [result.message, result.cause, ...(result.errors ?? [])].some((message) =>
       message?.includes("missing.js"),

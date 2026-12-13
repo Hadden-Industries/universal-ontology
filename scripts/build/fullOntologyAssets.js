@@ -886,11 +886,22 @@ export async function releaseFullOntologyPublication(
   state,
   primaryError,
 ) {
-  if (primaryError?.code === admissionRollbackFailed) return;
   await releaseOntologyQueryPublication(
     {
       async release() {
-        if (state) await endFullOntologyBuild(state);
+        if (primaryError?.code === admissionRollbackFailed) {
+          await custody.retain();
+          return;
+        }
+        try {
+          if (state) await endFullOntologyBuild(state);
+        } catch (error) {
+          await releaseOntologyQueryPublication(
+            { release: () => custody.retain() },
+            error,
+          );
+          throw error;
+        }
         await custody.release();
       },
     },

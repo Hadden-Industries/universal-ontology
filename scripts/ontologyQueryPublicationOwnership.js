@@ -473,7 +473,7 @@ export function assertOntologyQueryPublicationAllowed(options) {
  */
 export async function beginOntologyQueryPublication(options) {
   const initial = await inspectAdmission(options, false);
-  if (!initial) return { release: async () => {} };
+  if (!initial) return { release: async () => {}, retain: async () => {} };
   const root = initial.root;
   const controls = directory(root);
   await mkdir(controls, { recursive: true });
@@ -536,6 +536,12 @@ export async function beginOntologyQueryPublication(options) {
         const owned = cleanupActive;
         cleanupActive = undefined;
         await owned?.();
+      },
+      async retain() {
+        if (!cleanupActive) return;
+        // Keep the token file for recovery after closing its handle.
+        cleanupActive = undefined;
+        await active.close();
       },
     };
   } catch (error) {
