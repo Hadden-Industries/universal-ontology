@@ -15,7 +15,6 @@ import { tmpdir } from "node:os";
 import { execFile } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { createWebsiteConfig } from "../../scripts/build/createWebsiteConfig.js";
 import { generateOntologyQueryIndexes } from "../../scripts/generateOntologyQueryIndexes.js";
 import {
   beginOntologyQueryPublication,
@@ -58,12 +57,10 @@ async function put(path, bytes) {
   await writeFile(path, bytes);
 }
 async function website(outputDirectory = join(root, "preview")) {
-  return createWebsiteConfig({
-    command: "build",
-    mode: "production",
+  return {
     repositoryDirectory: root,
     outputDirectory,
-  });
+  };
 }
 const compile = (config, failure) =>
   promisify(execFile)(
@@ -73,7 +70,7 @@ const compile = (config, failure) =>
         new URL("./run-query-publication-build.js", import.meta.url),
       ),
       root,
-      config.build.outDir,
+      config.outputDirectory,
       ...(failure ? [failure] : []),
     ],
     { windowsHide: true },
@@ -110,7 +107,7 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-test("local-first custom route refuses emptyOutDir before catalog or prior receipt mutation", async () => {
+test("local-first custom route refuses website publication before catalog or prior receipt mutation", async () => {
   await compile(await website(join(root, "prior-site")));
   const config = await website();
   const receipt = join(
@@ -357,7 +354,7 @@ test("recognized legacy local and website routes retain their producer without a
   ).toBe(true);
 });
 
-test("late configResolved local admission precedes destructive Vite output and receipt changes", async () => {
+test("local admission after native config validation precedes publication writes and receipt changes", async () => {
   await compile(await website(join(root, "prior-site")));
   const config = await website();
   const receipt = join(
@@ -399,36 +396,44 @@ test.each(["buildStart", "closeBundle"])(
         (await readdir(controls())).filter((name) => name.endsWith(".active")),
       ).toEqual([]);
     } else {
-      // The full writer never finalized, so both protocols retain their
-      // ownership evidence. Reentry must stop before any receipt mutation.
-      const active = (await readdir(controls())).filter((name) =>
-        name.endsWith(".active"),
-      );
-      expect(active).toHaveLength(1);
-      const activeBytes = await readFile(join(controls(), active[0]));
+      // The maintained one-shot owner awaits native close, retains the real
+      // failure and disposes its own verified custody without sealing a receipt.
+      expect(
+        (await readdir(controls())).filter((name) => name.endsWith(".active")),
+      ).toEqual([]);
       const reports = join(root, ".sdlc/runtime/policy-reports");
-      const lock = (await readdir(reports)).find(
+      const locks = (await readdir(reports)).filter(
         (name) => name.startsWith("full-build-") && name.endsWith(".lock"),
       );
-      expect(lock).toBeDefined();
-      const lockIdentity = await lstat(join(reports, lock), { bigint: true });
+      expect(locks).toEqual([]);
       const receipt = join(reports, "full-ontology-build.json");
-      await writeFile(receipt, "observer-retained receipt bytes");
-      const receiptIdentity = await lstat(receipt, { bigint: true });
-      await expect(compile(await website())).rejects.toThrow(/active writer/iu);
-      expect(await readFile(receipt, "utf8")).toBe(
-        "observer-retained receipt bytes",
-      );
-      expect((await lstat(receipt, { bigint: true })).mtimeNs).toBe(
-        receiptIdentity.mtimeNs,
-      );
-      expect((await lstat(join(reports, lock), { bigint: true })).ino).toBe(
-        lockIdentity.ino,
-      );
-      expect(await readFile(join(controls(), active[0]))).toEqual(activeBytes);
+      await expect(readFile(receipt)).rejects.toMatchObject({ code: "ENOENT" });
+      await compile(await website());
     }
   },
 );
+
+test("pre-lifecycle native failure preserves the previous receipt and releases verified custody", async () => {
+  await compile(await website());
+  const receipt = join(
+    root,
+    ".sdlc/runtime/policy-reports/full-ontology-build.json",
+  );
+  const before = await readFile(receipt);
+  const identity = await lstat(receipt, { bigint: true });
+  const catalog = await readFile(join(queryRoot(), "catalog.json"));
+  await expect(compile(await website(), "native-build")).rejects.toThrow(
+    /fixture native-build failure/u,
+  );
+  expect(await readFile(receipt)).toEqual(before);
+  expect((await lstat(receipt, { bigint: true })).mtimeNs).toBe(
+    identity.mtimeNs,
+  );
+  expect(await readFile(join(queryRoot(), "catalog.json"))).toEqual(catalog);
+  expect(
+    (await readdir(controls())).filter((name) => !name.endsWith(".json")),
+  ).toEqual([]);
+});
 
 test("website source selection cannot publish private custody records", async () => {
   await expect(

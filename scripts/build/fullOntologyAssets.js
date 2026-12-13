@@ -676,16 +676,19 @@ export async function beginFullOntologyBuild(options) {
     throw new Error(
       `Linked full ontology report directory: ${ctx.reportDirectory}`,
     );
-  await mkdir(ctx.outputDirectory, { recursive: true });
-  await containedPath(ctx.outputDirectory, ctx.outputDirectory);
-  const lockPath = resolve(
-    ctx.reportDirectory,
-    `full-build-${digest(ctx.outputDirectory)}.lock`,
-  );
+  // Every output using this report directory shares the same receipt.
+  const lockPath = resolve(ctx.reportDirectory, "full-build-receipt.lock");
   const lock = await open(lockPath, "wx");
   let previous;
   const receiptPath = resolve(ctx.reportDirectory, "full-ontology-build.json");
   try {
+    const predecessorLock = (await readdir(ctx.reportDirectory)).find((name) =>
+      /^full-build-[a-f0-9]{64}\.lock$/iu.test(name),
+    );
+    if (predecessorLock)
+      throw new Error(
+        `Earlier full ontology build lock retained: ${resolve(ctx.reportDirectory, predecessorLock)}`,
+      );
     await containedPath(ctx.reportRoot, receiptPath);
     try {
       previous = JSON.parse(await readFile(receiptPath, "utf8"));
@@ -730,6 +733,8 @@ export async function beginFullOntologyBuild(options) {
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
     }
+    await mkdir(ctx.outputDirectory, { recursive: true });
+    await containedPath(ctx.outputDirectory, ctx.outputDirectory);
     await rm(receiptPath, { force: true });
     return { ctx, previous, receiptPath, lock, lockPath };
   } catch (error) {

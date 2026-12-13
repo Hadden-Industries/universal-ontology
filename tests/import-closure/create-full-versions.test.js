@@ -433,17 +433,50 @@ test("alternate namespace prefixes still select imports, while malformed XML can
     await expect(verifyFullOntologyBuild(options)).rejects.toThrow();
   }));
 
-test("a concurrent producer cannot invalidate the lock owner's state", async () =>
-  fixture(async ({ options }) => {
+test("a concurrent producer cannot invalidate the shared receipt owner's state", async () =>
+  fixture(async ({ options, repositoryDirectory }) => {
     const state = await beginFullOntologyBuild(options);
     try {
       await expect(beginFullOntologyBuild(options)).rejects.toMatchObject({
         code: "EEXIST",
       });
+      const outputDirectory = join(repositoryDirectory, "another-output");
+      await expect(
+        beginFullOntologyBuild({ ...options, outputDirectory }).then(
+          endFullOntologyBuild,
+        ),
+      ).rejects.toMatchObject({ code: "EEXIST" });
+      await expect(access(outputDirectory)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+
+      const independent = await beginFullOntologyBuild({
+        ...options,
+        outputDirectory,
+        reportDirectory: join(repositoryDirectory, "another-report"),
+      });
+      await endFullOntologyBuild(independent);
     } finally {
       await endFullOntologyBuild(state);
     }
     await expect(createFullVersions(options)).resolves.toBeDefined();
+  }));
+
+test("a predecessor output lock remains recovery evidence for its report directory", async () =>
+  fixture(async ({ options, repositoryDirectory }) => {
+    const reportDirectory = join(repositoryDirectory, "reports");
+    await mkdir(reportDirectory);
+    const oldLock = join(reportDirectory, `full-build-${"b".repeat(64)}.lock`);
+    await writeFile(oldLock, "existing recovery evidence");
+    await expect(
+      beginFullOntologyBuild({ ...options, reportDirectory }).then(
+        endFullOntologyBuild,
+      ),
+    ).rejects.toThrow("Earlier full ontology build lock");
+    expect(await readFile(oldLock, "utf8")).toBe("existing recovery evidence");
+    await expect(access(options.outputDirectory)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   }));
 
 test("linked output directories are refused before any bytes outside dist are overwritten", async () =>

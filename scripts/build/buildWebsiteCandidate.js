@@ -8,14 +8,13 @@ import { promisify } from "node:util";
 
 import { SaxesParser } from "@rubensworks/saxes";
 import { Config, Parser } from "html-validate";
-import { build } from "vite";
 
 import {
   findLockDifferences,
   readLockedDistributions,
 } from "../setUpDevelopmentEnvironment.js";
 import { parseRdfXmlToQuads } from "../rdfXmlToJsonLd.js";
-import { createWebsiteConfig } from "./createWebsiteConfig.js";
+import { buildWebsite } from "./createWebsiteConfig.js";
 import { selectOntologyAliasSources } from "./ontologyAliases.js";
 import {
   DATED_ONTOLOGY_VERSION_PATTERN,
@@ -267,9 +266,7 @@ export async function buildWebsiteCandidate({
   reportDirectory,
 }) {
   let inventory;
-  const config = await createWebsiteConfig({
-    command: "build",
-    mode: "production",
+  const { written, base } = await buildWebsite({
     repositoryDirectory,
     sourceDirectory,
     headPartialPath,
@@ -279,11 +276,6 @@ export async function buildWebsiteCandidate({
     onSourceInventory: (source) => {
       inventory = source;
     },
-  });
-  const written = await build({
-    ...config,
-    configFile: false,
-    mode: "production",
   });
   const members = new Map();
   function declare(path, bytes, references = []) {
@@ -331,7 +323,7 @@ export async function buildWebsiteCandidate({
     fullBuild,
     outputDirectory,
   );
-  await addWebsiteReferences(outputDirectory, members, config.base);
+  await addWebsiteReferences(outputDirectory, members, base);
   await addQueryReferences(outputDirectory, members);
   return [...members].map(([path, member]) => ({
     path,

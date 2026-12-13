@@ -13,11 +13,13 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
 
 import { generateOntologyQueryIndexes } from "../../scripts/generateOntologyQueryIndexes.js";
 import { readLocalOntologyMcpServerConfiguration } from "../../packages/universal-ontology-mcp-server/scripts/runLocalOntologyMcpServer.js";
-import { createWebsiteConfig } from "../../scripts/build/createWebsiteConfig.js";
-import { build, resolveConfig } from "vite";
+import { buildWebsite } from "../../scripts/build/createWebsiteConfig.js";
 
 async function nativeFileSymlinksAvailable() {
   const probe = await mkdtemp(join(tmpdir(), "uo-file-symlink-capability-"));
@@ -299,64 +301,34 @@ test.each(["src/query-artifacts/v1", "source-alias/query-artifacts/v1"])(
   },
 );
 
-test("Vite refuses its final relative outDir override before output preparation", async () => {
+test("the publication API refuses a relative raw outDir before preparation", async () => {
   const localRoot = join(root, "query-artifacts/v1");
   await mkdir(localRoot, { recursive: true });
   await writeFile(join(localRoot, "catalog.json"), "retained discovery");
-  const config = await createWebsiteConfig({
-    command: "build",
-    mode: "production",
-    repositoryDirectory: root,
-  });
   await expect(
-    resolveConfig(
-      {
-        ...config,
-        configFile: false,
-        build: {
-          ...config.build,
-          outDir: "../query-artifacts/v1",
-          emptyOutDir: true,
-        },
-      },
-      "build",
-      "production",
-    ),
-  ).rejects.toThrow(/local query artifact tree/iu);
-  await expect(
-    build({
-      ...config,
-      configFile: false,
-      logLevel: "silent",
+    buildWebsite({
+      repositoryDirectory: root,
       build: {
-        ...config.build,
         outDir: "../query-artifacts/v1",
         emptyOutDir: true,
       },
     }),
-  ).rejects.toThrow(/local query artifact tree/iu);
+  ).rejects.toThrow(/npm run build:verify/iu);
   expect(await readFile(join(localRoot, "catalog.json"), "utf8")).toBe(
     "retained discovery",
   );
+  await expect(readdir(join(root, ".sdlc"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
 });
 
-test("Vite rejects disjoint late output overrides that bypass its bound asset writers", async () => {
-  const config = await createWebsiteConfig({
-    command: "build",
-    mode: "production",
-    repositoryDirectory: root,
-  });
+test("the publication API rejects disjoint raw output overrides before preparation", async () => {
   await expect(
-    resolveConfig(
-      {
-        ...config,
-        configFile: false,
-        build: { ...config.build, outDir: "../preview", emptyOutDir: true },
-      },
-      "build",
-      "production",
-    ),
-  ).rejects.toThrow(/output override|bound.*output/iu);
+    buildWebsite({
+      repositoryDirectory: root,
+      build: { outDir: "../preview", emptyOutDir: true },
+    }),
+  ).rejects.toThrow(/npm run build:verify/iu);
   await expect(readdir(join(root, "preview"))).rejects.toMatchObject({
     code: "ENOENT",
   });
@@ -370,39 +342,27 @@ test.each([
   { engine: "rolldownOptions", kind: "dir", array: true },
   { engine: "rolldownOptions", kind: "file", array: true },
 ])(
-  "Vite rejects every $engine output $kind override (array: $array)",
+  "the publication API rejects every raw $engine output $kind override (array: $array)",
   async ({ engine, kind, array }) => {
     const localRoot = join(root, "query-artifacts/v1");
     await mkdir(localRoot, { recursive: true });
     await writeFile(join(localRoot, "catalog.json"), "retained discovery");
-    const config = await createWebsiteConfig({
-      command: "build",
-      mode: "production",
-      repositoryDirectory: root,
-    });
     const overridden = {
       [kind]: kind === "file" ? join(localRoot, "catalog.json") : localRoot,
     };
     await expect(
-      resolveConfig(
-        {
-          ...config,
-          configFile: false,
-          build: {
-            ...config.build,
-            emptyOutDir: true,
-            [engine]: {
-              ...config.build.rolldownOptions,
-              output: array
-                ? [{ entryFileNames: "[name].js" }, overridden]
-                : overridden,
-            },
+      buildWebsite({
+        repositoryDirectory: root,
+        build: {
+          emptyOutDir: true,
+          [engine]: {
+            output: array
+              ? [{ entryFileNames: "[name].js" }, overridden]
+              : overridden,
           },
         },
-        "build",
-        "production",
-      ),
-    ).rejects.toThrow(/output.*(?:dir|file)|(?:dir|file).*output/iu);
+      }),
+    ).rejects.toThrow(/npm run build:verify/iu);
     expect(await readFile(join(localRoot, "catalog.json"), "utf8")).toBe(
       "retained discovery",
     );
@@ -506,8 +466,7 @@ test("website destination selection protects working snapshots as well as v1", a
   await mkdir(working, { recursive: true });
   await writeFile(join(working, "catalog.json"), "retained working discovery");
   await expect(
-    createWebsiteConfig({
-      command: "build",
+    buildWebsite({
       mode: "production",
       repositoryDirectory: root,
       outputDirectory: working,
@@ -534,31 +493,21 @@ test("disjoint custom source and artifact roots remain supported without a repos
   expect(await readdir(sourceDirectory)).toEqual(["universal"]);
 });
 
-test("Vite rejects environment-specific Rolldown destinations before writing", async () => {
-  const config = await createWebsiteConfig({
-    command: "build",
-    mode: "production",
-    repositoryDirectory: root,
-  });
+test("the publication API rejects environment-specific Rolldown destinations before writing", async () => {
   await expect(
-    resolveConfig(
-      {
-        ...config,
-        configFile: false,
-        environments: {
-          client: {
-            build: {
-              rolldownOptions: {
-                output: { dir: join(root, "query-artifacts/working") },
-              },
+    buildWebsite({
+      repositoryDirectory: root,
+      environments: {
+        client: {
+          build: {
+            rolldownOptions: {
+              output: { dir: join(root, "query-artifacts/working") },
             },
           },
         },
       },
-      "build",
-      "production",
-    ),
-  ).rejects.toThrow(/output.*(?:dir|file)/iu);
+    }),
+  ).rejects.toThrow(/npm run build:verify/iu);
   await expect(readdir(join(root, "query-artifacts"))).rejects.toMatchObject({
     code: "ENOENT",
   });
@@ -578,8 +527,7 @@ test.each(["v1", "working"])(
       process.platform === "win32" ? "junction" : "dir",
     );
     await expect(
-      createWebsiteConfig({
-        command: "build",
+      buildWebsite({
         mode: "production",
         repositoryDirectory: root,
         outputDirectory: preview,
@@ -639,23 +587,98 @@ test("per-artifact checks protect default website sources while reading another 
   expect(await readdir(outputDirectory)).toEqual(["releases"]);
 });
 
-test("Vite source-root identity follows the host filesystem", async () => {
-  const config = await createWebsiteConfig({
-    command: "build",
-    mode: "production",
+async function buildSite(options = {}, failure = "") {
+  // Root admission needs a real publication, with the same compact legacy
+  // release fixture used by the native ownership cases rather than a full build.
+  const sourcePath = join(root, "src/universal/test/20260830");
+  try {
+    const source = await readFile(sourcePath, "utf8");
+    await writeFile(
+      join(root, "src/universal/test/20260101"),
+      source.replaceAll("20260830", "20260101"),
+    );
+    await rm(sourcePath);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  await writeFile(
+    join(root, "src/ontology.html"),
+    '<!doctype html><html lang="en"><head><title>Ontology</title></head><body><script type="module" src="./ontology.js"></script></body></html>',
+  );
+  await writeFile(
+    join(root, "src/ontology.js"),
+    'document.body.dataset.ready="yes";',
+  );
+  await mkdir(join(root, "templates"), { recursive: true });
+  await writeFile(
+    join(root, "templates/head-icons.html"),
+    '<link rel="icon" href="/icon.svg">',
+  );
+  const { stdout } = await promisify(execFile)(
+    process.execPath,
+    [
+      fileURLToPath(
+        new URL("./run-query-publication-build.js", import.meta.url),
+      ),
+      root,
+      options.outputDirectory ?? join(root, "dist"),
+      failure,
+      JSON.stringify({ mode: "development", ...options }),
+    ],
+    { windowsHide: true },
+  );
+  return JSON.parse(
+    stdout
+      .split(/\r?\n/u)
+      .find((line) => line.startsWith("__UO_FIXTURE__"))
+      .slice("__UO_FIXTURE__".length),
+  );
+}
+
+test("source inventory callback failure preserves prior publication and receipt before writer entry", async () => {
+  await buildSite();
+  const receipt = join(
+    root,
+    ".sdlc/runtime/policy-reports/full-ontology-build.json",
+  );
+  const before = await readFile(receipt);
+  const identity = await lstat(receipt, { bigint: true });
+  const catalog = await readFile(join(root, "dist/query/v1/catalog.json"));
+  await expect(buildSite({}, "inventory-callback")).rejects.toThrow(
+    /fixture inventory callback failure/u,
+  );
+  expect(await readFile(receipt)).toEqual(before);
+  expect((await lstat(receipt, { bigint: true })).mtimeNs).toBe(
+    identity.mtimeNs,
+  );
+  expect(await readFile(join(root, "dist/query/v1/catalog.json"))).toEqual(
+    catalog,
+  );
+  expect(
+    (
+      await readdir(join(root, ".sdlc/runtime/ontology-query-publications"))
+    ).filter((name) => !name.endsWith(".json")),
+  ).toEqual([]);
+});
+
+test("maintained publication source-root identity follows native casing", async () => {
+  const { inventory: captured } = await buildSite({
     repositoryDirectory: root,
     sourceDirectory: join(root, process.platform === "win32" ? "SRC" : "src"),
   });
-  const resolved = await resolveConfig(
-    { ...config, configFile: false },
-    "build",
-    "production",
-  );
-  expect(relative(await realpath(join(root, "src")), resolved.root)).toBe("");
+  expect(
+    relative(
+      await realpath(join(root, "src")),
+      captured.ontologySources[0].sourcePath,
+    ),
+  ).toBe(join("universal", "test", "20260101"));
+  expect(
+    await readFile(join(root, "dist/query/v1/catalog.json"), "utf8"),
+  ).toContain("universal/test");
 });
 
 test.each([false, true])(
-  "factory source aliases follow Vite preserveSymlinks=%s semantics",
+  "publication source aliases build with preserveSymlinks=%s",
   async (preserveSymlinks) => {
     const alias = join(root, "source-alias");
     await symlink(
@@ -663,24 +686,21 @@ test.each([false, true])(
       alias,
       process.platform === "win32" ? "junction" : "dir",
     );
-    const config = await createWebsiteConfig({
-      command: "build",
-      mode: "production",
+    await buildSite({
       repositoryDirectory: root,
       sourceDirectory: alias,
+      preserveSymlinks,
     });
-    const resolved = await resolveConfig(
-      { ...config, configFile: false, resolve: { preserveSymlinks } },
-      "build",
-      "production",
+    expect(await readFile(join(root, "dist/ontology.js"), "utf8")).toContain(
+      "dataset.ready",
     );
-    expect(relative(await realpath(alias), await realpath(resolved.root))).toBe(
-      "",
-    );
+    expect(
+      await readFile(join(root, "dist/query/v1/catalog.json"), "utf8"),
+    ).toContain("universal/test");
   },
 );
 
-test("preserved symlink roots cannot select a different source tree", async () => {
+test("raw preserved root overrides cannot select a different source tree", async () => {
   const alias = join(root, "source-alias");
   await cp(join(root, "src"), join(root, "other-sources"), { recursive: true });
   await symlink(
@@ -688,23 +708,13 @@ test("preserved symlink roots cannot select a different source tree", async () =
     alias,
     process.platform === "win32" ? "junction" : "dir",
   );
-  const config = await createWebsiteConfig({
-    command: "build",
-    mode: "production",
-    repositoryDirectory: root,
-  });
   await expect(
-    resolveConfig(
-      {
-        ...config,
-        configFile: false,
-        root: alias,
-        resolve: { preserveSymlinks: true },
-      },
-      "build",
-      "production",
-    ),
-  ).rejects.toThrow(/output override/iu);
+    buildWebsite({
+      repositoryDirectory: root,
+      root: alias,
+      resolve: { preserveSymlinks: true },
+    }),
+  ).rejects.toThrow(/npm run build:verify/iu);
 });
 
 test("Kelvin output spelling follows the native filesystem identity", async () => {
@@ -724,45 +734,33 @@ test("Kelvin output spelling follows the native filesystem identity", async () =
     );
   const sameTarget =
     observed && selected.dev === observed.dev && selected.ino === observed.ino;
-  const config = await createWebsiteConfig({
-    command: "build",
-    mode: "production",
-    repositoryDirectory: root,
-    outputDirectory,
-  });
-  const configured = resolveConfig(
-    {
-      ...config,
-      configFile: false,
-      build: { ...config.build, outDir: differentDirectory },
-    },
-    "build",
-    "production",
-  );
-  if (sameTarget) await expect(configured).resolves.toBeDefined();
-  else await expect(configured).rejects.toThrow(/output override/iu);
+  await buildSite({ outputDirectory: differentDirectory });
+  expect(
+    await readFile(join(differentDirectory, "query/v1/catalog.json"), "utf8"),
+  ).toContain("universal/test");
+  if (sameTarget)
+    expect(await realpath(outputDirectory)).toBe(
+      await realpath(differentDirectory),
+    );
+  else expect(await readdir(outputDirectory)).toEqual([]);
 });
 
-test("unresolved output components must match the factory spelling exactly", async () => {
+test("unresolved raw output overrides are rejected before either spelling is created", async () => {
   const outputDirectory = join(root, "future-release");
   const differentDirectory = join(root, "FUTURE-RELEASE");
-  const config = await createWebsiteConfig({
-    command: "build",
-    mode: "production",
-    repositoryDirectory: root,
-    outputDirectory,
-  });
   await expect(
-    resolveConfig(
-      {
-        ...config,
-        configFile: false,
-        build: { ...config.build, outDir: differentDirectory },
-      },
-      "build",
-      "production",
-    ),
-  ).rejects.toThrow(/output override/iu);
+    buildWebsite({
+      repositoryDirectory: root,
+      outputDirectory,
+      build: { outDir: differentDirectory },
+    }),
+  ).rejects.toThrow(/npm run build:verify/iu);
+  await expect(readdir(outputDirectory)).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  await expect(readdir(differentDirectory)).rejects.toMatchObject({
+    code: "ENOENT",
+  });
 });
 
 test.each([
@@ -773,8 +771,7 @@ test.each([
   "website refuses an output overlapping local artifacts: %s",
   async (destination) => {
     await expect(
-      createWebsiteConfig({
-        command: "build",
+      buildWebsite({
         mode: "production",
         repositoryDirectory: root,
         sourceDirectory: join(root, "src"),

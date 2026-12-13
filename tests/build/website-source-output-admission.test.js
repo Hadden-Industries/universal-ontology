@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import {
   mkdtemp,
   mkdir,
@@ -9,8 +10,11 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolveConfig } from "vite";
-import { createWebsiteConfig } from "../../scripts/build/createWebsiteConfig.js";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { buildWebsite } from "../../scripts/build/createWebsiteConfig.js";
+
+const execute = promisify(execFile);
 
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "uo-source-output-admission-"));
@@ -63,9 +67,7 @@ test.each([
         );
       let refusal;
       try {
-        const config = await createWebsiteConfig({
-          command: "build",
-          mode: "production",
+        await buildWebsite({
           repositoryDirectory: state.root,
           sourceDirectory: join(state.root, source),
           outputDirectory: join(state.root, output),
@@ -74,17 +76,6 @@ test.each([
             inventoryCalls++;
           },
         });
-        // Resolve only: never invoke build() with a destructive output selection.
-        await resolveConfig(
-          {
-            ...config,
-            configFile: false,
-            logLevel: "silent",
-            build: { ...config.build, emptyOutDir: true },
-          },
-          "build",
-          "production",
-        );
       } catch (error) {
         refusal = error;
       }
@@ -109,26 +100,16 @@ test.each(["src", "selected/nested"])(
   async (source) => {
     const state = await fixture();
     try {
-      const config = await createWebsiteConfig({
-        command: "build",
-        mode: "production",
-        repositoryDirectory: state.root,
-        sourceDirectory: join(state.root, source),
-        outputDirectory: join(state.root, "preview"),
-        headPartialPath: state.headPartialPath,
-      });
+      await execute(process.execPath, [
+        fileURLToPath(new URL("./run-vite-build.js", import.meta.url)),
+        state.root,
+        join(state.root, source),
+        join(state.root, "preview"),
+        state.headPartialPath,
+      ]);
       await expect(
-        resolveConfig(
-          {
-            ...config,
-            configFile: false,
-            logLevel: "silent",
-            build: { ...config.build, emptyOutDir: true },
-          },
-          "build",
-          "production",
-        ),
-      ).resolves.toBeDefined();
+        readFile(join(state.root, "preview/index.html"), "utf8"),
+      ).resolves.toContain("Retained source");
       for (const [path, bytes] of state.files)
         expect(await readFile(path)).toEqual(bytes);
     } finally {

@@ -44,11 +44,17 @@ Maintainers can run checks for you, and GitHub runs the applicable ones on every
 The project still needs enough evidence before accepting a change; it does not need that evidence to come from your machine.
 
 Change generated artefacts through their owning source and generator, and verify the generated result rather than patching it by hand.
-`npm run build` applies lint and formatting auto-fixes; when you need to preserve tracked inputs, use the direct build:
+Use the verification entry point to build the website while preserving tracked inputs:
 
 ```sh
-node node_modules/vite/bin/vite.js build
+npm run build:verify
 ```
+
+`npm run build` is the ordinary build command.
+Both commands use the repository's website publication runner and finish one build per invocation.
+Run the plain command again to rebuild.
+Direct Vite CLI builds, publication watch mode and external build overrides are unsupported.
+The Vite development server remains available with reload and hot module replacement; see the [development guide](docs/development.md).
 
 ## Preparing a pull request
 

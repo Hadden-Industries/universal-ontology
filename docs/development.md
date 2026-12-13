@@ -125,7 +125,7 @@ Ordinary development and contribution do not need them.
 | Active-set qualification   | `npm run validate:ontologies -- --purpose latest-active` | Qualifies the active module set recorded in `policy/activation.ttl` and writes the publication receipt.          |
 | Generated editing policy   | `npm run check:editing-policy`                           | Fails when `docs/policy/Editing-Policy.generated.md` is stale; `npm run generate:editing-policy` regenerates it. |
 | Policy accessibility       | `npm run check:editing-policy:accessibility`             | Local GFM, links, eight viewport/theme cases, keyboard disclosures and Axe; live Wiki acceptance is separate.    |
-| Website build              | `npm run build:verify`                                   | Preserves tracked inputs and writes ignored `dist/` output. `npm run build` also runs Vite directly.             |
+| Website build              | `npm run build:verify`                                   | Preserves tracked inputs and writes ignored `dist/` output. `npm run build` is the ordinary build entry point.   |
 | JSON-LD generation         | `npm run generate:json-ld`                               |                                                                                                                  |
 | MCP package                | `npm run build:mcp-package`                              | See [docs/mcp/local-development.md](mcp/local-development.md).                                                   |
 
@@ -320,12 +320,15 @@ Set the PowerShell variables below to the absolute paths of the controller-appro
 ```
 
 The installed tool emits the sealed candidate directory.
-Use `npm run build:verify` for the local Vite build and the CI generated-output check.
+Use `npm run build:verify` for the local website build and the CI generated-output check while preserving tracked inputs.
 Run the same plain command again whenever the website needs rebuilding.
-Website publication builds run once per invocation and refuse `--watch`, including `npm run build:verify -- --watch`.
-Ordinary builds, signed candidate builds and factory-selected custom output roots use this publication boundary.
-Reuse a builder after its prior invocation closes cleanly.
-Create a fresh builder after interrupted preparation.
+`npm run build` is the ordinary build command.
+Both commands invoke the repository's publication runner with fresh isolated Vite plugins and finish one build per invocation.
+Direct Vite CLI builds refuse publication and point to `npm run build:verify`.
+Publication watch mode, including `npm run build:verify -- --watch`, empty outputs, external build overrides, third-party Vite configurations and custom plugins are outside the supported publication path.
+
+The signed candidate recipe calls the maintained publication function directly.
+Factory-selected independent custom roots remain supported through that function.
 
 For website development with reload and hot module replacement, run `node node_modules/vite/bin/vite.js`.
 Use the [local development guide](mcp/local-development.md) for MCP startup and explicit query-artifact refresh.

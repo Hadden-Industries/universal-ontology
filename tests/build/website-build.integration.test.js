@@ -191,26 +191,21 @@ async function runViteBuild(fixture, failure, reportDirectory) {
   );
 }
 
-async function runViteConfiguration(
+async function runWebsiteInvocation(
   fixture,
-  {
-    preserveSymlinks = false,
-    outputOverride,
-    configureOnly = false,
-    serve = false,
-  } = {},
+  { preserveSymlinks = false, outputOverride, serve = false } = {},
 ) {
   const runner = join(fixture.root, "run-vite-config-regression.mjs");
   await writeFile(
     runner,
     `
-    const { build, createServer, resolveConfig } = await import(process.argv[2]);
-    const { createWebsiteConfig } = await import(process.argv[3]);
-    const { fixture, preserveSymlinks, outputOverride, configureOnly, serve } = JSON.parse(process.argv[4]);
-    const config = await createWebsiteConfig({command:serve?'serve':'build',mode:serve?'development':'production',repositoryDirectory:fixture.root,...fixture});
-    const selected = {...config, configFile:false, logLevel:'silent',resolve:{preserveSymlinks},build:{...config.build,...(outputOverride?{outDir:outputOverride}:{})}};
+    const { createServer } = await import(process.argv[2]);
+    const { buildWebsite, createWebsiteDevelopmentConfig } = await import(process.argv[3]);
+    const { fixture, preserveSymlinks, outputOverride, serve } = JSON.parse(process.argv[4]);
+    const options = {repositoryDirectory:fixture.root,sourceDirectory:fixture.sourceDirectory,outputDirectory:fixture.outputDirectory,headPartialPath:fixture.headPartialPath,preserveSymlinks};
     if(serve) {
-      const server=await createServer({...selected,server:{host:'127.0.0.1',port:0}});
+      const config = await createWebsiteDevelopmentConfig(options);
+      const server=await createServer({...config,configFile:false,logLevel:'silent',server:{host:'127.0.0.1',port:0}});
       try {
         await server.listen();
         const origin='http://127.0.0.1:'+server.httpServer.address().port+'/ontology';
@@ -221,11 +216,9 @@ async function runViteConfiguration(
         }
         console.log(JSON.stringify(results));
       } finally {await server.close();}
-    } else if(configureOnly) {
-      const resolved=await resolveConfig(selected,'build','production');
-      console.log(JSON.stringify({outputDirectory:resolved.build.outDir}));
+    } else {
+      await buildWebsite({...options,...(outputOverride?{build:{outDir:outputOverride}}:{})});
     }
-    else await build(selected);
   `,
   );
   return execFileAsync(
@@ -239,7 +232,6 @@ async function runViteConfiguration(
         fixture,
         preserveSymlinks,
         outputOverride,
-        configureOnly,
         serve,
       }),
     ],
@@ -264,7 +256,7 @@ test.each([false, true])(
         alias,
         process.platform === "win32" ? "junction" : "dir",
       );
-      await runViteConfiguration(
+      await runWebsiteInvocation(
         { ...fixture, sourceDirectory: alias },
         { preserveSymlinks },
       );
@@ -289,7 +281,7 @@ test("static serving respects Vite's selected source drive spelling", async () =
             drive.toLowerCase(),
           )
         : fixture.sourceDirectory;
-    const { stdout } = await runViteConfiguration(
+    const { stdout } = await runWebsiteInvocation(
       { ...fixture, sourceDirectory },
       { serve: true },
     );
@@ -313,7 +305,7 @@ test("static serving respects Vite's selected source drive spelling", async () =
 });
 
 test.each(["release-worK", "release-work/NotCreated"])(
-  "Vite refuses a different physical or unresolved output: %s",
+  "maintained publication refuses raw output override %s before touching prior output",
   async (destination) => {
     const fixture = await createWebsiteFixture();
     try {
@@ -329,32 +321,13 @@ test.each(["release-worK", "release-work/NotCreated"])(
         ".sdlc/runtime/policy-reports/full-ontology-build.json",
         "retained receipt",
       );
-      const selected = await stat(outputDirectory, { bigint: true });
-      let observed;
-      try {
-        observed = await stat(join(fixture.root, destination), {
-          bigint: true,
-        });
-      } catch (error) {
-        if (error.code !== "ENOENT") throw error;
-      }
-      if (observed && (!selected.ino || !observed.ino))
-        throw new Error(
-          "Native directory identity is required for the output-alias regression.",
-        );
-      const sameTarget =
-        observed &&
-        selected.dev === observed.dev &&
-        selected.ino === observed.ino;
-      const configured = runViteConfiguration(
+      const configured = runWebsiteInvocation(
         { ...fixture, outputDirectory },
         {
-          configureOnly: true,
           outputOverride: join(fixture.root, destination),
         },
       );
-      if (sameTarget) await expect(configured).resolves.toBeDefined();
-      else await expect(configured).rejects.toThrow(/output override/iu);
+      await expect(configured).rejects.toThrow(/npm run build:verify/u);
       expect(await readFile(receipt, "utf8")).toBe("retained receipt");
       expect(
         await readFile(join(outputDirectory, "sentinel.txt"), "utf8"),
@@ -365,7 +338,7 @@ test.each(["release-worK", "release-work/NotCreated"])(
   },
 );
 
-test("Vite accepts an output alias that names the selected existing directory", async () => {
+test("maintained publication accepts an explicitly selected output alias", async () => {
   const fixture = await createWebsiteFixture();
   const alias = join(fixture.root, "output-alias");
   try {
@@ -374,13 +347,12 @@ test("Vite accepts an output alias that names the selected existing directory", 
       alias,
       process.platform === "win32" ? "junction" : "dir",
     );
-    const { stdout } = await runViteConfiguration(fixture, {
-      configureOnly: true,
-      outputOverride: alias,
-    });
-    expect(JSON.parse(stdout.trim().split("\n").at(-1)).outputDirectory).toBe(
-      await realpath(fixture.outputDirectory),
-    );
+    await runWebsiteInvocation({ ...fixture, outputDirectory: alias });
+    expect(await realpath(alias)).toBe(await realpath(fixture.outputDirectory));
+    await expectExisting(fixture.outputDirectory, [
+      "ontology.html",
+      "query/v1/catalog.json",
+    ]);
     expect(
       await readFile(join(fixture.outputDirectory, "sentinel.txt"), "utf8"),
     ).toBe("preserve me");
@@ -389,20 +361,19 @@ test("Vite accepts an output alias that names the selected existing directory", 
   }
 });
 
-test("Vite preserves the exact unresolved output suffix", async () => {
+test("maintained publication refuses raw unresolved output overrides", async () => {
   const fixture = await createWebsiteFixture();
   try {
     await mkdir(join(fixture.root, "release-work"));
     const selected = join(fixture.root, "release-work/New");
     await expect(
-      runViteConfiguration(
+      runWebsiteInvocation(
         { ...fixture, outputDirectory: selected },
         {
-          configureOnly: true,
           outputOverride: join(fixture.root, "release-work/new"),
         },
       ),
-    ).rejects.toThrow(/output override/iu);
+    ).rejects.toThrow(/npm run build:verify/u);
     await expectMissing(fixture.root, ["release-work/New", "release-work/new"]);
   } finally {
     await rm(fixture.root, { recursive: true, force: true });
@@ -902,6 +873,7 @@ test("a failing Vite output hook cannot seal a receipt even when full files alre
       "iso/example/20260714-full",
       "iso/example/20260714-full.jsonld",
       "iso/example/20260714-full.csv",
+      "iso/example/20260714-full.xmi",
     ]);
     await expect(runViteBuild(fixture, "fail-write")).rejects.toThrow(
       "injected output failure",

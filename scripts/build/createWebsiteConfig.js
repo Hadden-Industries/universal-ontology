@@ -2,14 +2,26 @@ import { readdir, realpath } from "node:fs/promises";
 import { relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { createBuilder } from "vite";
 import { viteStaticCopy } from "vite-plugin-static-copy";
 
+import { createOntologyBuildAssets } from "./ontologyAssets.js";
+import {
+  beginFullOntologyBuild,
+  checkFullOntologyOutputPaths,
+  completeFullOntologyBuild,
+  endFullOntologyBuild,
+} from "./fullOntologyAssets.js";
 import { inventorySourceTree } from "./sourceInventory.js";
 import { assertPublicOntologyOutputDestination } from "../ontologyQueryArtifactRoots.js";
 import {
   inspectOntologyPublicationPath,
   sameOntologyPublicationPath,
 } from "../ontologyPublicationPathIdentity.js";
+import {
+  beginOntologyQueryPublication,
+  releaseOntologyQueryPublication,
+} from "../ontologyQueryPublicationOwnership.js";
 import {
   createContentAwareStaticCopyTargets,
   globalHeadPlugin,
@@ -18,17 +30,14 @@ import {
   preserveUnchangedOutputPlugin,
 } from "./vitePlugins.js";
 
+export const WEBSITE_BUILD_COMMAND = "npm run build:verify";
+
 function pageName(sourceDirectory, htmlPath) {
   const relativePath = relative(sourceDirectory, htmlPath).split(sep).join("/");
   return relativePath.slice(0, -".html".length);
 }
 
-/** Bind every website writer to the selected source and output directories.
- * Custom destinations belong in these arguments. Vite retains their native
- * targets and any preserved source namespace. Bundler dir/file overrides are
- * refused before the copy, full-ontology and preservation writers start.
- */
-export async function createWebsiteConfig({
+async function prepareWebsite({
   command,
   mode,
   repositoryDirectory,
@@ -37,7 +46,9 @@ export async function createWebsiteConfig({
   headPartialPath = resolve(repositoryDirectory, "templates/head-icons.html"),
   reportDirectory,
   requireEmptyOutput = false,
+  preserveSymlinks = false,
   onSourceInventory,
+  publication,
 }) {
   async function assertOutputDirectory(directory) {
     await assertPublicOntologyOutputDestination({
@@ -63,6 +74,17 @@ export async function createWebsiteConfig({
   const canonicalRepositoryDirectory = (
     await inspectOntologyPublicationPath(repositoryDirectory)
   ).physicalPath;
+  const publicationContext = {
+    outputDirectory: canonicalOutputDirectory,
+    repositoryRoot: canonicalRepositoryDirectory,
+    sourceDirectory: canonicalSourceDirectory,
+  };
+  const fullContext = {
+    repositoryDirectory: canonicalRepositoryDirectory,
+    sourceDirectory: canonicalSourceDirectory,
+    outputDirectory: canonicalOutputDirectory,
+    reportDirectory,
+  };
   const inventory = await inventorySourceTree({
     sourceDirectory: canonicalSourceDirectory,
   });
@@ -107,10 +129,68 @@ export async function createWebsiteConfig({
     command,
     preserveUnchanged: !requireEmptyOutput,
   });
-  return {
+
+  async function checkVitePaths({ root, build, resolve: resolution }) {
+    const directory = resolve(root, build.outDir);
+    const [effectiveSource, effectiveOutput, factoryOutput, authoredOutput] =
+      await Promise.all([
+        inspectOntologyPublicationPath(root),
+        inspectOntologyPublicationPath(directory),
+        inspectOntologyPublicationPath(canonicalOutputDirectory),
+        inspectOntologyPublicationPath(outputDirectory),
+      ]);
+    if (
+      !sameOntologyPublicationPath(selectedSource, effectiveSource) ||
+      (resolution.preserveSymlinks &&
+        resolve(sourceDirectory) !== resolve(root)) ||
+      !sameOntologyPublicationPath(factoryOutput, authoredOutput) ||
+      !sameOntologyPublicationPath(factoryOutput, effectiveOutput)
+    )
+      throw new Error(
+        `Unsupported website source or output override. Use ${WEBSITE_BUILD_COMMAND} or select independent roots through buildWebsite.`,
+      );
+    await assertOutputDirectory(outputDirectory);
+  }
+
+  function bindStaticTargets(root) {
+    // The supplier expands globs from Vite's selected lexical source root.
+    staticCopyTargets.forEach((target, index) => {
+      target.src = relative(
+        resolve(root),
+        canonicalStaticAssets[index].sourcePath,
+      )
+        .split(sep)
+        .join("/");
+    });
+  }
+
+  async function loadAssets() {
+    const assets = await createOntologyBuildAssets({
+      ontologySources: inventory.ontologySources,
+      fullOntologyContext: publication
+        ? {
+            ...fullContext,
+            onReceipt: (receipt) => {
+              publication.receipt = receipt;
+            },
+          }
+        : undefined,
+    });
+    if (publication) {
+      await checkVitePaths(publication.config);
+      await checkFullOntologyOutputPaths(fullContext, assets.keys());
+      // Preparation has generated the assets in memory. Invalidate the old
+      // receipt only as this invocation admits the native output writer.
+      publication.fullBuild = await beginFullOntologyBuild(fullContext);
+    }
+    return assets;
+  }
+
+  const config = {
     root: sourceDirectory,
     base: "/ontology/",
     publicDir: false,
+    resolve: { preserveSymlinks },
     build: {
       outDir: canonicalOutputDirectory,
       emptyOutDir: false,
@@ -131,103 +211,25 @@ export async function createWebsiteConfig({
       },
     },
     plugins: [
-      {
-        name: "universal-ontology-query-output-isolation",
-        enforce: "pre",
-        async configResolved(config) {
-          const builds = [
-            config.build,
-            ...Object.values(config.environments ?? {}).map(
-              (environment) => environment.build,
-            ),
-          ].filter(Boolean);
-          if (command === "build" && builds.some((build) => build.watch))
-            throw new Error(
-              "Website publication supports one-shot builds. Use npm run build:verify for each rebuild.",
-            );
-          // Vite merges CLI overrides after this factory returns. Its final
-          // outDir is relative to the resolved root and must be checked before
-          // Vite prepares or clears any output directory.
-          const effectiveSource = await inspectOntologyPublicationPath(
-            config.root,
-          );
-          const factoryOutput = await inspectOntologyPublicationPath(
-            canonicalOutputDirectory,
-          );
-          const authoredOutput =
-            await inspectOntologyPublicationPath(outputDirectory);
-          // Symlink preservation binds Vite's selected lexical source namespace.
-          const sourceNamespaceMatches =
-            !config.resolve.preserveSymlinks ||
-            resolve(sourceDirectory) === resolve(config.root);
-          for (const build of builds) {
-            const directory = resolve(
-              config.root,
-              build.outDir ?? config.build.outDir,
-            );
-            await assertOutputDirectory(directory);
-            if (
-              !sameOntologyPublicationPath(selectedSource, effectiveSource) ||
-              !sourceNamespaceMatches ||
-              !sameOntologyPublicationPath(factoryOutput, authoredOutput) ||
-              !sameOntologyPublicationPath(
-                factoryOutput,
-                await inspectOntologyPublicationPath(directory),
-              )
-            )
-              throw new Error(
-                "Unsupported website output override: select sourceDirectory and outputDirectory through createWebsiteConfig.",
-              );
-            // Both names are accepted by Vite's compatibility surface. Check
-            // every array member before its output preparation can clear files.
-            for (const engine of ["rolldownOptions", "rollupOptions"]) {
-              const output = build[engine]?.output;
-              for (const destination of Array.isArray(output)
-                ? output
-                : [output])
-                if (
-                  destination &&
-                  ("dir" in destination || "file" in destination)
-                )
+      ...(!publication
+        ? [
+            {
+              name: "universal-ontology-development-source",
+              async configResolved(resolved) {
+                if (resolved.command !== "serve")
                   throw new Error(
-                    "Unsupported bundler output dir/file override: select outputDirectory through createWebsiteConfig.",
+                    `Use ${WEBSITE_BUILD_COMMAND} for website publication.`,
                   );
-            }
-            // Route accepted aliases through the selected publication target.
-            build.outDir = canonicalOutputDirectory;
-          }
-          // The supplier expands globs from the final Vite root. Relative
-          // sources retain that root's drive spelling and source-alias choice.
-          staticCopyTargets.forEach((target, index) => {
-            target.src = relative(
-              resolve(config.root),
-              canonicalStaticAssets[index].sourcePath,
-            )
-              .split(sep)
-              .join("/");
-          });
-        },
-      },
+                await checkVitePaths(resolved);
+                bindStaticTargets(resolved.root);
+              },
+            },
+          ]
+        : []),
       globalHeadPlugin({ partialPath: headPartialPath }),
       ontologyAssetsPlugin({
-        ontologySources: inventory.ontologySources,
-        publicationContext:
-          command === "build"
-            ? {
-                outputDirectory: canonicalOutputDirectory,
-                repositoryRoot: canonicalRepositoryDirectory,
-                sourceDirectory: canonicalSourceDirectory,
-              }
-            : undefined,
-        fullOntologyContext:
-          command === "build"
-            ? {
-                repositoryDirectory: canonicalRepositoryDirectory,
-                sourceDirectory: canonicalSourceDirectory,
-                outputDirectory: canonicalOutputDirectory,
-                reportDirectory,
-              }
-            : undefined,
+        loadAssets,
+        getReceipt: () => publication?.receipt,
       }),
       ...viteStaticCopy({ targets: staticCopyTargets }),
       outputCollisionPlugin({ reservedOutputPaths }),
@@ -240,4 +242,117 @@ export async function createWebsiteConfig({
         : []),
     ],
   };
+  return { config, publicationContext, checkVitePaths, bindStaticTargets };
+}
+
+/** Prepare Vite's development server and its reloadable source assets. */
+export async function createWebsiteDevelopmentConfig({
+  repositoryDirectory,
+  sourceDirectory,
+  outputDirectory,
+  headPartialPath,
+  preserveSymlinks,
+  mode = "development",
+}) {
+  const { config } = await prepareWebsite({
+    command: "serve",
+    mode,
+    repositoryDirectory,
+    sourceDirectory,
+    outputDirectory,
+    headPartialPath,
+    preserveSymlinks,
+  });
+  return config;
+}
+
+/** Write and seal one isolated website build using only repository settings.
+ * Vite awaits its native close in builder.build's finally block. The caller
+ * owns custody and decides publication from that promise's outcome.
+ */
+export async function buildWebsite({
+  repositoryDirectory,
+  sourceDirectory,
+  outputDirectory,
+  headPartialPath,
+  reportDirectory,
+  requireEmptyOutput,
+  preserveSymlinks,
+  onSourceInventory,
+  mode = "production",
+  ...unsupported
+}) {
+  const keys = Object.keys(unsupported);
+  if (keys.length)
+    throw new Error(
+      `Unsupported website publication settings (${keys.join(", ")}). Use ${WEBSITE_BUILD_COMMAND} for a one-shot build.`,
+    );
+
+  const publication = {};
+  const website = await prepareWebsite({
+    command: "build",
+    mode,
+    repositoryDirectory,
+    sourceDirectory,
+    outputDirectory,
+    headPartialPath,
+    reportDirectory,
+    requireEmptyOutput,
+    preserveSymlinks,
+    onSourceInventory,
+    publication,
+  });
+  const builder = await createBuilder(
+    { ...website.config, configFile: false, mode },
+    true,
+  );
+  const environment = builder.environments.client;
+  const config = environment?.config;
+  const build = config?.build;
+  const output = build?.rolldownOptions?.output;
+  if (
+    !build ||
+    build.watch ||
+    !build.write ||
+    build.emptyOutDir !== false ||
+    config.publicDir ||
+    !output ||
+    typeof output !== "object" ||
+    Array.isArray(output) ||
+    "dir" in output ||
+    "file" in output
+  )
+    throw new Error(
+      `Website publication requires one writable output and no watch mode. Use ${WEBSITE_BUILD_COMMAND} for a one-shot build.`,
+    );
+
+  await website.checkVitePaths(config);
+  website.bindStaticTargets(config.root);
+  publication.config = config;
+  const custody = await beginOntologyQueryPublication({
+    producer: "website",
+    ...website.publicationContext,
+  });
+  let primary;
+  try {
+    const written = await builder.build(environment);
+    if (!publication.fullBuild || !publication.receipt)
+      throw new Error("Website publication did not generate a build receipt.");
+    await completeFullOntologyBuild(publication.fullBuild, publication.receipt);
+    return { written, base: config.base };
+  } catch (error) {
+    primary = error;
+    throw error;
+  } finally {
+    await releaseOntologyQueryPublication(
+      {
+        async release() {
+          if (publication.fullBuild)
+            await endFullOntologyBuild(publication.fullBuild);
+          await custody.release();
+        },
+      },
+      primary,
+    );
+  }
 }
