@@ -840,10 +840,16 @@ export async function createPersistentOntologyQueryArtifactCache({
       platform,
       effectiveUserId,
     });
-    if (pendingRequiredDirectories.size) {
-      throw new Error(
-        "A required cache directory disappeared during initialization.",
-      );
+    // A case-preserving volume can enumerate a different spelling. Let the
+    // filesystem resolve the configured name without folding distinct POSIX paths.
+    for (const path of pendingRequiredDirectories) {
+      verifyManagedStats({
+        stats: await fileSystem.lstat(path),
+        expectedType: "directory",
+        platform,
+        effectiveUserId,
+      });
+      await fileSystem.readdir(path);
     }
   } catch (error) {
     if (error instanceof OntologyQueryArtifactCacheInitializationError) {
@@ -1065,7 +1071,7 @@ export async function createPersistentOntologyQueryArtifactCache({
     return true;
   }
 
-  async function acquireLease({ leaseDirectoryPath, signal }) {
+  async function acquireLease({ leaseDirectoryPath, signal, deferIfBusy }) {
     const acquisitionDeadline =
       monotonicTimeMilliseconds() + leaseAcquisitionTimeoutMilliseconds;
 
@@ -1124,6 +1130,8 @@ export async function createPersistentOntologyQueryArtifactCache({
       if (await tryReclaimStaleLease(leaseDirectoryPath)) {
         continue;
       }
+
+      if (deferIfBusy) return null;
 
       if (monotonicTimeMilliseconds() >= acquisitionDeadline) {
         throw new Error(
@@ -1230,14 +1238,28 @@ export async function createPersistentOntologyQueryArtifactCache({
     return true;
   }
 
-  async function withLease({ leaseDirectoryPath, signal, operation }) {
+  /** Writes wait for ownership. Optional eviction can yield to another live owner. */
+  async function withLease({
+    leaseDirectoryPath,
+    signal,
+    operation,
+    deferIfBusy = false,
+  }) {
     if (typeof operation !== "function") {
       throw new TypeError("operation must be a function.");
     }
 
     signal?.throwIfAborted();
     assertContainedPath(repositoryRootPath, leaseDirectoryPath);
-    const ownerToken = await acquireLease({ leaseDirectoryPath, signal });
+    const ownerToken = await acquireLease({
+      leaseDirectoryPath,
+      signal,
+      deferIfBusy,
+    });
+    if (ownerToken === null) {
+      signal?.throwIfAborted();
+      return;
+    }
     let heartbeatFailure;
     let pendingHeartbeat = Promise.resolve();
     const heartbeatTimer = setInterval(() => {
@@ -1594,8 +1616,10 @@ export async function createPersistentOntologyQueryArtifactCache({
     }
   }
 
+  /** Validate the committed generation before removing any older recovery point. */
   async function pruneChannelStateGenerations({
     ontologyQueryArtifactChannelName,
+    committedGenerationPath,
     signal,
   }) {
     const { generations } = await listChannelStateGenerations(
@@ -1617,6 +1641,12 @@ export async function createPersistentOntologyQueryArtifactCache({
       }
     }
 
+    if (!retainedGenerationPaths.has(committedGenerationPath)) {
+      throw new Error(
+        "The new channel generation could not be verified after installation.",
+      );
+    }
+
     for (const generation of generations) {
       signal?.throwIfAborted();
 
@@ -1630,6 +1660,10 @@ export async function createPersistentOntologyQueryArtifactCache({
         }
       }
     }
+  }
+
+  function channelLeasePath(name) {
+    return join(channelLeaseParentDirectoryPath, `${name}.lease`);
   }
 
   async function installLastKnownGoodChannelState({ state, signal }) {
@@ -1653,13 +1687,8 @@ export async function createPersistentOntologyQueryArtifactCache({
         canonicalState.ontologyQueryArtifactChannelName,
       );
     await assertStateReferencedArtifactsArePresent(canonicalState, signal);
-    const leaseDirectoryPath = join(
-      channelLeaseParentDirectoryPath,
-      `${ontologyQueryArtifactChannelName}.lease`,
-    );
-
     return withLease({
-      leaseDirectoryPath,
+      leaseDirectoryPath: channelLeasePath(ontologyQueryArtifactChannelName),
       signal,
       async operation() {
         // Revalidate after waiting for the lease so eviction or a corrupting
@@ -1671,6 +1700,7 @@ export async function createPersistentOntologyQueryArtifactCache({
         );
         assertContainedPath(repositoryRootPath, temporaryPath);
         let operationError;
+        let committedGenerationPath;
 
         try {
           await writeFlushedPrivateFile({
@@ -1681,9 +1711,7 @@ export async function createPersistentOntologyQueryArtifactCache({
             effectiveUserId,
           });
           signal?.throwIfAborted();
-          let committed = false;
-
-          for (let attempt = 0; attempt < 8 && !committed; attempt += 1) {
+          for (let attempt = 0; attempt < 8; attempt += 1) {
             const { generations } = await listChannelStateGenerations(
               ontologyQueryArtifactChannelName,
             );
@@ -1707,7 +1735,8 @@ export async function createPersistentOntologyQueryArtifactCache({
               // State is append-only: the hard link creates a fresh generation
               // and never relies on replace-existing rename semantics.
               await fileSystem.link(temporaryPath, generationPath);
-              committed = true;
+              committedGenerationPath = generationPath;
+              break;
             } catch (error) {
               if (error?.code !== "EEXIST") {
                 throw error;
@@ -1715,7 +1744,7 @@ export async function createPersistentOntologyQueryArtifactCache({
             }
           }
 
-          if (!committed) {
+          if (!committedGenerationPath) {
             throw new Error(
               "Unable to allocate a channel-state generation after repeated races.",
             );
@@ -1736,6 +1765,7 @@ export async function createPersistentOntologyQueryArtifactCache({
 
         await pruneChannelStateGenerations({
           ontologyQueryArtifactChannelName,
+          committedGenerationPath,
           signal,
         });
       },
@@ -1868,6 +1898,20 @@ export async function createPersistentOntologyQueryArtifactCache({
     }
   }
 
+  /** Acquire in the schema's fixed order so no channel can promote an eviction candidate mid-delete. */
+  function withChannelLeasesForEviction(signal, operation, index = 0) {
+    const channel = ONTOLOGY_QUERY_ARTIFACT_CHANNEL_NAME_VALUES[index];
+    if (channel === undefined) return operation();
+    return withLease({
+      leaseDirectoryPath: channelLeasePath(channel),
+      signal,
+      deferIfBusy: true,
+      operation: () =>
+        withChannelLeasesForEviction(signal, operation, index + 1),
+    });
+  }
+
+  /** Scan without locks, then recheck retained references under the writers' leases only if over budget. */
   async function prune({ protectedArtifactSha256Values = [], signal }) {
     signal?.throwIfAborted();
 
@@ -1889,17 +1933,25 @@ export async function createPersistentOntologyQueryArtifactCache({
       );
     }
 
-    const artifactFiles = await listCanonicalArtifactFiles();
     // A concurrent rotation can retire an observed generation and introduce
     // new references. Defer deletion until the next complete protection scan.
     if (!(await addRetainedStateArtifactProtection(protectedDigests, signal))) {
       signal?.throwIfAborted();
       return;
     }
-    let retainedArtifactByteSize = artifactFiles.reduce(
+    const artifactFiles = await listCanonicalArtifactFiles();
+    const retainedArtifactByteSize = artifactFiles.reduce(
       (total, artifact) => total + artifact.stats.size,
       0,
     );
+    signal?.throwIfAborted();
+    if (
+      retainedArtifactByteSize <= maximumPersistentQueryArtifactCacheByteSize ||
+      artifactFiles.every((artifact) =>
+        protectedDigests.has(artifact.expectedSha256),
+      )
+    )
+      return;
 
     artifactFiles.sort(
       (left, right) =>
@@ -1907,16 +1959,38 @@ export async function createPersistentOntologyQueryArtifactCache({
         left.path.localeCompare(right.path),
     );
 
+    await withChannelLeasesForEviction(signal, async () => {
+      if (
+        !(await addRetainedStateArtifactProtection(protectedDigests, signal))
+      ) {
+        signal?.throwIfAborted();
+        return;
+      }
+      await evictUnprotectedArtifacts(
+        artifactFiles,
+        protectedDigests,
+        retainedArtifactByteSize,
+        signal,
+      );
+    });
+  }
+
+  /** Only unlink unchanged candidates while protected generations are stable. */
+  async function evictUnprotectedArtifacts(
+    artifactFiles,
+    protectedDigests,
+    retainedArtifactByteSize,
+    signal,
+  ) {
     for (const artifact of artifactFiles) {
       signal?.throwIfAborted();
 
       if (
-        retainedArtifactByteSize <=
-          maximumPersistentQueryArtifactCacheByteSize ||
-        protectedDigests.has(artifact.expectedSha256)
+        retainedArtifactByteSize <= maximumPersistentQueryArtifactCacheByteSize
       ) {
-        continue;
+        break;
       }
+      if (protectedDigests.has(artifact.expectedSha256)) continue;
 
       try {
         const currentStats = await fileSystem.lstat(artifact.path);
@@ -1927,7 +2001,10 @@ export async function createPersistentOntologyQueryArtifactCache({
           effectiveUserId,
         });
 
-        if (!haveSameFileIdentity(currentStats, artifact.stats)) {
+        if (
+          !haveSameFileIdentity(currentStats, artifact.stats) ||
+          currentStats.mtimeMs !== artifact.stats.mtimeMs
+        ) {
           continue;
         }
 
@@ -1939,7 +2016,8 @@ export async function createPersistentOntologyQueryArtifactCache({
           continue;
         }
 
-        await writeCacheOperationalEvent({
+        // Never hold the writers' leases open for an asynchronous diagnostics sink.
+        void writeCacheOperationalEvent({
           eventName: "ontology_query_artifact_cache_eviction_failed",
           severity: "warning",
           outcome: "incomplete",
