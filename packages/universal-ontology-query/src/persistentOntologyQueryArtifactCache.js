@@ -1574,6 +1574,10 @@ export async function createPersistentOntologyQueryArtifactCache({
         generations.push({
           generation,
           path: entryPath,
+          // A writer retains its temporary hard link while settling eviction
+          // claims. Protect those references, but do not grant recovery credit
+          // or retire the writer's reservation until it releases that link.
+          provisional: stats.nlink > 1,
         });
       }
     } catch (error) {
@@ -1672,6 +1676,7 @@ export async function createPersistentOntologyQueryArtifactCache({
       ontologyQueryArtifactChannelName,
     );
     for (const generation of generations) {
+      if (generation.provisional) continue;
       const state = await readChannelStateGeneration({
         generationPath: generation.path,
         ontologyQueryArtifactChannelName,
@@ -1729,6 +1734,7 @@ export async function createPersistentOntologyQueryArtifactCache({
 
     for (const generation of generations) {
       signal?.throwIfAborted();
+      if (generation.provisional) continue;
       const state = await readChannelStateGeneration({
         generationPath: generation.path,
         ontologyQueryArtifactChannelName,
@@ -1751,7 +1757,10 @@ export async function createPersistentOntologyQueryArtifactCache({
     for (const generation of generations) {
       signal?.throwIfAborted();
 
-      if (!retainedGenerationPaths.has(generation.path)) {
+      if (
+        !generation.provisional &&
+        !retainedGenerationPaths.has(generation.path)
+      ) {
         try {
           await fileSystem.unlink(generation.path);
         } catch (error) {
@@ -2266,7 +2275,7 @@ export async function createPersistentOntologyQueryArtifactCache({
   /** Return bytes no longer present or null if a changed candidate invalidates the sweep order. */
   async function evictUnchangedArtifact(artifact, claims, signal) {
     signal?.throwIfAborted();
-    let restorationFailed = false;
+    let retentionUnknown = false;
     try {
       const currentStats = await fileSystem.lstat(artifact.path);
       verifyManagedStats({
@@ -2286,24 +2295,23 @@ export async function createPersistentOntologyQueryArtifactCache({
       // Move into this owner's directory before deleting. If recovery has
       // detached it, even a stalled move can no longer remove the canonical file.
       const retired = join(claims, `${artifact.expectedSha256}.json`);
+      // A remote filesystem may complete the move but lose its acknowledgment.
+      // Only a confirmed restore can justify continuing with the old byte count.
+      retentionUnknown = true;
       await fileSystem.rename(artifact.path, retired);
       try {
         await fileSystem.unlink(retired);
       } catch (error) {
         // Reinstall only into a free name. Never overwrite a concurrent fill.
         if (!isMissingPathError(error)) {
-          try {
-            await fileSystem.link(retired, artifact.path);
-          } catch (restoreError) {
-            restorationFailed = true;
-            throw restoreError;
-          }
+          await fileSystem.link(retired, artifact.path);
+          retentionUnknown = false;
         }
         throw error;
       }
       return artifact.stats.size;
     } catch (error) {
-      if (!restorationFailed && isMissingPathError(error)) {
+      if (!retentionUnknown && isMissingPathError(error)) {
         return artifact.stats.size;
       }
 
@@ -2313,10 +2321,10 @@ export async function createPersistentOntologyQueryArtifactCache({
         severity: "warning",
         outcome: "incomplete",
         safeErrorCode: "CACHE_EVICTION_INCOMPLETE",
-        cacheOutcome: restorationFailed ? "unknown" : "retained",
+        cacheOutcome: retentionUnknown ? "unknown" : "retained",
         byteCount: artifact.stats.size,
       });
-      return restorationFailed ? null : 0;
+      return retentionUnknown ? null : 0;
     }
   }
 

@@ -1767,6 +1767,73 @@ describe("persistent ontology query-artifact cache leases and channel state", ()
     }
   });
 
+  test("readers and retention skip a linked generation while its publisher is still validating", async () => {
+    const { parent, cacheRoot } =
+      await createTemporaryCacheRoot("uo-provisional-");
+    try {
+      const options = {
+        ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+        ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+      };
+      const peer = await createPersistentOntologyQueryArtifactCache(options);
+      const { state } = await createInstalledStateFixture(peer);
+      await peer.installLastKnownGoodChannelState({ state });
+      const channel = { ontologyQueryArtifactChannelName: "stable" };
+      const replacement = {
+        ...state,
+        channelManifestHttpValidator: {
+          entityTag: '"replacement"',
+          lastModifiedHttpDate: null,
+        },
+      };
+      const provisional = {
+        ...state,
+        channelManifestHttpValidator: {
+          entityTag: '"provisional"',
+          lastModifiedHttpDate: null,
+        },
+      };
+      const root = getRepositoryRootPath(cacheRoot);
+      let during;
+      const writer = await createPersistentOntologyQueryArtifactCache({
+        ...options,
+        fileSystem: {
+          ...nodeFileSystem,
+          async link(from, to) {
+            await nodeFileSystem.link(from, to);
+            if (basename(to) === "state-0000000000000002.json") {
+              during = await peer.readLastKnownGoodChannelState(channel);
+              await nodeFileSystem.utimes(
+                join(root, "locks", "channels", "stable.lease", "owner.json"),
+                1,
+                1,
+              );
+              await peer.installLastKnownGoodChannelState({
+                state: replacement,
+              });
+              // The original writer subsequently fails to accept this reservation.
+              await nodeFileSystem.unlink(to);
+            }
+          },
+        },
+      });
+      await expect(
+        writer.installLastKnownGoodChannelState({ state: provisional }),
+      ).rejects.toThrow();
+      expect(during).toEqual(state);
+      expect(await peer.readLastKnownGoodChannelState(channel)).toEqual(
+        replacement,
+      );
+      await nodeFileSystem.writeFile(
+        join(root, "channels", "stable", "state-0000000000000003.json"),
+        "corrupt",
+      );
+      expect(await peer.readLastKnownGoodChannelState(channel)).toEqual(state);
+    } finally {
+      await nodeFileSystem.rm(parent, { recursive: true, force: true });
+    }
+  });
+
   test("allocates distinct generations to concurrent channel writers", async () => {
     const { parent, cacheRoot } = await createTemporaryCacheRoot(
       "uo-cache-channel-state-writers-",
@@ -3395,6 +3462,42 @@ describe("persistent ontology query-artifact cache eviction", () => {
           ontologyQueryArtifactChannelName: "stable",
         }),
       ).toEqual(state);
+    } finally {
+      await nodeFileSystem.rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  test("stops eviction when a move completes but its acknowledgment is lost", async () => {
+    const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-ack-");
+    try {
+      const first = await createArtifactFixture("1".repeat(10));
+      const second = await createArtifactFixture("2".repeat(10));
+      const oldest = getArtifactPath(cacheRoot, first.expectedSha256);
+      const events = [];
+      const cache = await createPersistentOntologyQueryArtifactCache({
+        ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+        ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+        maximumPersistentQueryArtifactCacheByteSize: 10,
+        writeOperationalEvent: (event) => events.push(event),
+        fileSystem: {
+          ...nodeFileSystem,
+          async rename(from, to) {
+            await nodeFileSystem.rename(from, to);
+            if (from === oldest)
+              throw Object.assign(new Error("lost acknowledgment"), {
+                code: "EIO",
+              });
+          },
+        },
+      });
+      await cache.installVerifiedArtifact(first);
+      await cache.installVerifiedArtifact(second);
+      await nodeFileSystem.utimes(oldest, 1, 1);
+      await cache.prune({});
+      expect(await cache.readVerifiedArtifact(second)).toEqual(second.bytes);
+      expect(events).toMatchObject([
+        { cacheOutcome: "unknown", safeErrorCode: "CACHE_EVICTION_INCOMPLETE" },
+      ]);
     } finally {
       await nodeFileSystem.rm(parent, { recursive: true, force: true });
     }
