@@ -261,6 +261,7 @@ async function createRepositoryFixture() {
     decoratePersistentCache = (cache) => cache,
     persistentCacheOptions = {},
     recordedOperationalEvents = operationalEvents,
+    writeOperationalEvent = (event) => recordedOperationalEvents.push(event),
     requestTimeoutMilliseconds = 1_000,
   } = {}) {
     const persistentOntologyQueryArtifactCache = decoratePersistentCache(
@@ -281,7 +282,7 @@ async function createRepositoryFixture() {
       ontologyQueryArtifactBaseUrlSha256,
       persistentOntologyQueryArtifactCache,
       httpOntologyQueryArtifactReader,
-      writeOperationalEvent: (event) => recordedOperationalEvents.push(event),
+      writeOperationalEvent,
     });
 
     return { persistentOntologyQueryArtifactCache, repository };
@@ -316,6 +317,119 @@ async function createRepositoryFixture() {
 }
 
 describe("persistent HTTP ontology query-artifact repository", () => {
+  test.each(["catalog", "index"])(
+    "keeps verified %s bytes when pruning and warning delivery fail",
+    async (stage) => {
+      const fixture = await createRepositoryFixture();
+      const attempts = [];
+      const events = [];
+      try {
+        const { repository } = await fixture.createRepositoryInstance({
+          decoratePersistentCache: (cache) => ({
+            ...cache,
+            async prune(options) {
+              const { protectedArtifactSha256Values } = options;
+              attempts.push(protectedArtifactSha256Values);
+              const pruningFor = protectedArtifactSha256Values.length
+                ? "index"
+                : "catalog";
+              if (pruningFor === stage) throw new Error("private cache path");
+              return cache.prune(options);
+            },
+          }),
+          writeOperationalEvent(event) {
+            events.push(event);
+            throw new Error("unavailable event sink");
+          },
+        });
+        const { queryIndexRelativePath, indexBytes } = fixture.releaseArtifact;
+        expect(await repository.readOntologyQueryCatalog()).toEqual(
+          fixture.catalogBytes,
+        );
+        expect(
+          await repository.readOntologyReleaseQueryIndex({
+            relativePath: queryIndexRelativePath,
+          }),
+        ).toEqual(indexBytes);
+        expect(await repository.readOntologyQueryCatalog()).toEqual(
+          fixture.catalogBytes,
+        );
+        expect(fixture.httpFixture.requestRecords).toHaveLength(3);
+        expect(attempts).toEqual([
+          [],
+          [fixture.catalog.releases[0].queryIndexSha256],
+        ]);
+        expect(events).toEqual([
+          {
+            eventName: "ontology_query_artifact_cache_prune_failed",
+            severity: "warning",
+            outcome: "incomplete",
+            safeErrorCode: "CACHE_PRUNING_INCOMPLETE",
+            channel: "stable",
+          },
+        ]);
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
+  test("preserves cancellation while pruning a verified index", async () => {
+    const fixture = await createRepositoryFixture();
+    const controller = new AbortController();
+    try {
+      const { repository } = await fixture.createRepositoryInstance({
+        decoratePersistentCache: (cache) => ({
+          ...cache,
+          async prune(options) {
+            if (options.protectedArtifactSha256Values.length) {
+              controller.abort();
+              options.signal.throwIfAborted();
+            }
+            return cache.prune(options);
+          },
+        }),
+      });
+      await expect(
+        repository.readOntologyReleaseQueryIndex({
+          relativePath: fixture.releaseArtifact.queryIndexRelativePath,
+          signal: controller.signal,
+        }),
+      ).rejects.toMatchObject({ name: "AbortError" });
+      expect(controller.signal.aborted).toBe(true);
+      expect(fixture.operationalEvents).toEqual([]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("honors cancellation during a pruning warning", async () => {
+    const fixture = await createRepositoryFixture();
+    const controller = new AbortController();
+    try {
+      const { repository } = await fixture.createRepositoryInstance({
+        decoratePersistentCache: (cache) => ({
+          ...cache,
+          async prune(options) {
+            if (options.protectedArtifactSha256Values.length)
+              throw new Error("prune failed");
+            return cache.prune(options);
+          },
+        }),
+        writeOperationalEvent: () => controller.abort(),
+      });
+      await expect(
+        repository.readOntologyReleaseQueryIndex({
+          relativePath: fixture.releaseArtifact.queryIndexRelativePath,
+          signal: controller.signal,
+        }),
+      ).rejects.toMatchObject({ name: "AbortError" });
+      expect(controller.signal.aborted).toBe(true);
+    } finally {
+      await fixture.close();
+    }
+  });
+
   test("pins one cold channel catalog and reads its exact selected release index", async () => {
     const fixture = await createRepositoryFixture();
 

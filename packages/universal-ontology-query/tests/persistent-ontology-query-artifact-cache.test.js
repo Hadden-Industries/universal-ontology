@@ -418,6 +418,46 @@ describe("persistent ontology query-artifact cache initialization", () => {
     }
   });
 
+  test("initializes when an enumerated lease disappears before descent", async () => {
+    const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-lease-");
+    const options = {
+      ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+      ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+    };
+    try {
+      await createPersistentOntologyQueryArtifactCache(options);
+      const lease = join(
+        getRepositoryRootPath(cacheRoot),
+        "locks",
+        "channels",
+        "stable.lease",
+      );
+      await nodeFileSystem.mkdir(lease, { mode: 0o700 });
+      let removed = false;
+      const cache = await createPersistentOntologyQueryArtifactCache({
+        ...options,
+        fileSystem: {
+          ...nodeFileSystem,
+          async readdir(path, settings) {
+            if (path === lease) {
+              await nodeFileSystem.rmdir(lease);
+              removed = true;
+            }
+            return nodeFileSystem.readdir(path, settings);
+          },
+        },
+      });
+      expect(removed).toBe(true);
+      const artifact = await createArtifactFixture();
+      await cache.installVerifiedArtifact(artifact);
+      expect(await cache.readVerifiedArtifact(artifact)).toEqual(
+        artifact.bytes,
+      );
+    } finally {
+      await nodeFileSystem.rm(parent, { recursive: true, force: true });
+    }
+  });
+
   test("keeps metadata permission errors fatal during cache tree verification", async () => {
     const { parent, cacheRoot } = await createTemporaryCacheRoot(
       "uo-cache-metadata-denied-",
@@ -1482,6 +1522,57 @@ describe("persistent ontology query-artifact cache leases and channel state", ()
     }
   });
 
+  test.each(["lstat", "open"])(
+    "reads a surviving generation when the newest vanishes before %s",
+    async (operation) => {
+      const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-state-");
+      try {
+        let target;
+        const cache = await createPersistentOntologyQueryArtifactCache({
+          ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+          ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+          fileSystem: {
+            ...nodeFileSystem,
+            async [operation](path, ...args) {
+              if (path === target) {
+                await nodeFileSystem.unlink(path);
+                target = undefined;
+              }
+              return nodeFileSystem[operation](path, ...args);
+            },
+          },
+        });
+        const { state } = await createInstalledStateFixture(cache);
+        await cache.installLastKnownGoodChannelState({ state });
+        await cache.installLastKnownGoodChannelState({
+          state: {
+            ...state,
+            channelManifestHttpValidator: {
+              entityTag: '"newer"',
+              lastModifiedHttpDate: null,
+            },
+          },
+        });
+        const channel = join(
+          getRepositoryRootPath(cacheRoot),
+          "channels",
+          "stable",
+        );
+        const names = await nodeFileSystem.readdir(channel);
+        expect(names).toHaveLength(2);
+        target = join(channel, names.sort().at(-1));
+        expect(
+          await cache.readLastKnownGoodChannelState({
+            ontologyQueryArtifactChannelName: "stable",
+          }),
+        ).toEqual(state);
+        expect(target).toBeUndefined();
+      } finally {
+        await nodeFileSystem.rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
   test("allocates distinct generations to concurrent channel writers", async () => {
     const { parent, cacheRoot } = await createTemporaryCacheRoot(
       "uo-cache-channel-state-writers-",
@@ -1715,6 +1806,48 @@ describe("persistent ontology query-artifact cache eviction", () => {
       await nodeFileSystem.rm(parent, { recursive: true, force: true });
     }
   });
+
+  test.each([
+    ["file", "lstat"],
+    ["directory", "lstat"],
+    ["directory", "readdir"],
+  ])(
+    "continues eviction when a listed %s disappears before %s",
+    async (kind, operation) => {
+      const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-evict-");
+      try {
+        let target;
+        const cache = await createPersistentOntologyQueryArtifactCache({
+          ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+          ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+          maximumPersistentQueryArtifactCacheByteSize: 1,
+          fileSystem: {
+            ...nodeFileSystem,
+            async [operation](path, ...args) {
+              if (path === target) {
+                if (kind === "directory") await nodeFileSystem.rmdir(path);
+                else await nodeFileSystem.unlink(path);
+                target = undefined;
+              }
+              return nodeFileSystem[operation](path, ...args);
+            },
+          },
+        });
+        const removed = await createArtifactFixture("removed by another cache");
+        const sibling = await createArtifactFixture("still eligible");
+        await cache.installVerifiedArtifact(removed);
+        await cache.installVerifiedArtifact(sibling);
+        const file = getArtifactPath(cacheRoot, removed.expectedSha256);
+        if (kind === "directory") await nodeFileSystem.unlink(file);
+        target = kind === "file" ? file : dirname(file);
+        await cache.prune({});
+        expect(target).toBeUndefined();
+        expect(await cache.readVerifiedArtifact(sibling)).toBeNull();
+      } finally {
+        await nodeFileSystem.rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
 
   test("protects active artifacts and every retained state's manifest and catalog", async () => {
     const { parent, cacheRoot } = await createTemporaryCacheRoot(

@@ -396,6 +396,29 @@ export function createPersistentHttpOntologyQueryArtifactRepository({
     return populatedBytes;
   }
 
+  /** Pruning cannot invalidate verified bytes. Cancellation still ends the read. */
+  async function pruneAfterVerifiedRead(protectedArtifactSha256Values, signal) {
+    try {
+      await cache.prune({ protectedArtifactSha256Values, signal });
+    } catch (error) {
+      if (isCancellation(error, signal)) throw signal?.reason ?? error;
+      try {
+        await writeOperationalEvent(
+          Object.freeze({
+            eventName: "ontology_query_artifact_cache_prune_failed",
+            severity: "warning",
+            outcome: "incomplete",
+            safeErrorCode: "CACHE_PRUNING_INCOMPLETE",
+            channel: parsedChannelName,
+          }),
+        );
+      } catch {
+        // A failed warning sink must not discard the verified result either.
+      }
+    }
+    signal?.throwIfAborted();
+  }
+
   async function createFreshCatalogSnapshot(manifestResponse, signal) {
     const manifestBytes = manifestResponse.bytes;
     const manifest = parseOntologyQueryChannelManifestBytes(manifestBytes);
@@ -446,7 +469,7 @@ export function createPersistentHttpOntologyQueryArtifactRepository({
       channelManifestHttpValidator: manifestResponse.responseValidator,
     };
     await cache.installLastKnownGoodChannelState({ state, signal });
-    await cache.prune({ protectedArtifactSha256Values: [], signal });
+    await pruneAfterVerifiedRead([], signal);
 
     return Object.freeze({
       catalog,
@@ -572,10 +595,7 @@ export function createPersistentHttpOntologyQueryArtifactRepository({
         },
         signal,
       });
-      await cache.prune({
-        protectedArtifactSha256Values: [catalogRelease.queryIndexSha256],
-        signal,
-      });
+      await pruneAfterVerifiedRead([catalogRelease.queryIndexSha256], signal);
       return bytes;
     } catch (error) {
       if (isCancellation(error, signal)) {

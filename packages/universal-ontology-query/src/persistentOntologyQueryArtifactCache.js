@@ -250,6 +250,16 @@ async function ensureManagedDirectory({
   });
 }
 
+/** An enumerated child can disappear before descent. Required roots must remain readable. */
+async function listChildEntriesIfPresent(fileSystem, path) {
+  try {
+    return await fileSystem.readdir(path, { withFileTypes: true });
+  } catch (error) {
+    if (isMissingPathError(error)) return [];
+    throw error;
+  }
+}
+
 async function verifyManagedTree({
   rootPath,
   directoryPath,
@@ -258,9 +268,10 @@ async function verifyManagedTree({
   effectiveUserId,
 }) {
   assertContainedPath(rootPath, directoryPath);
-  const entries = await fileSystem.readdir(directoryPath, {
-    withFileTypes: true,
-  });
+  const entries =
+    directoryPath === rootPath
+      ? await fileSystem.readdir(directoryPath, { withFileTypes: true })
+      : await listChildEntriesIfPresent(fileSystem, directoryPath);
 
   for (const entry of entries) {
     const entryPath = join(directoryPath, entry.name);
@@ -415,6 +426,7 @@ function getArtifactPath({ artifactSha256DirectoryPath, expectedSha256 }) {
   };
 }
 
+/** Return an identity-checked handle owned by the caller, or null if the file vanished. */
 async function openManagedRegularFile({
   path,
   fileSystem,
@@ -435,7 +447,14 @@ async function openManagedRegularFile({
     effectiveUserId,
   });
 
-  const fileHandle = await fileSystem.open(path, openFlags);
+  let fileHandle;
+  try {
+    fileHandle = await fileSystem.open(path, openFlags);
+  } catch (error) {
+    // Eviction can win after lstat. Only absence has the same meaning as a miss.
+    if (isMissingPathError(error)) return null;
+    throw error;
+  }
 
   try {
     const openedStats = await fileHandle.stat();
@@ -1407,7 +1426,8 @@ export async function createPersistentOntologyQueryArtifactCache({
       })) {
         const entryPath = join(channelDirectoryPath, entry.name);
         assertContainedPath(repositoryRootPath, entryPath);
-        const stats = await fileSystem.lstat(entryPath);
+        const stats = await readStatsIfPresent(fileSystem, entryPath);
+        if (!stats) continue;
         verifyManagedStats({
           stats,
           expectedType: "file",
@@ -1733,8 +1753,11 @@ export async function createPersistentOntologyQueryArtifactCache({
           digestDirectoryEntry.name,
         );
         assertContainedPath(repositoryRootPath, digestDirectoryPath);
-        const digestDirectoryStats =
-          await fileSystem.lstat(digestDirectoryPath);
+        const digestDirectoryStats = await readStatsIfPresent(
+          fileSystem,
+          digestDirectoryPath,
+        );
+        if (!digestDirectoryStats) continue;
         verifyManagedStats({
           stats: digestDirectoryStats,
           expectedType: "directory",
@@ -1752,13 +1775,17 @@ export async function createPersistentOntologyQueryArtifactCache({
           );
         }
 
-        for (const artifactEntry of await fileSystem.readdir(
+        for (const artifactEntry of await listChildEntriesIfPresent(
+          fileSystem,
           digestDirectoryPath,
-          { withFileTypes: true },
         )) {
           const artifactPath = join(digestDirectoryPath, artifactEntry.name);
           assertContainedPath(repositoryRootPath, artifactPath);
-          const artifactStats = await fileSystem.lstat(artifactPath);
+          const artifactStats = await readStatsIfPresent(
+            fileSystem,
+            artifactPath,
+          );
+          if (!artifactStats) continue;
           verifyManagedStats({
             stats: artifactStats,
             expectedType: "file",
