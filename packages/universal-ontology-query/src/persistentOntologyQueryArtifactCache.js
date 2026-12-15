@@ -882,6 +882,9 @@ export async function createPersistentOntologyQueryArtifactCache({
   // and publication. Its temporary claims leave with the sweep lease.
   const sweepPath = join(artifactLeaseParentDirectoryPath, "eviction.lease");
   const sweepOwnerPath = join(sweepPath, LEASE_OWNER_FILE_NAME);
+  // A persistent container volume can outlive PID 1. Include the process
+  // start instant in the otherwise opaque sweep token to distinguish restarts.
+  const sweepIncarnation = `s${Math.trunc(performance.timeOrigin)}-`;
   await runNoClobberHardLinkCapabilityProbe({
     temporaryDirectoryPath,
     fileSystem,
@@ -1022,7 +1025,12 @@ export async function createPersistentOntologyQueryArtifactCache({
     const observation = await readLeaseObservation(path);
     const pid = observation?.owner?.ownerProcessId;
     if (!pid) return false;
-    if (pid === process.pid) return true;
+    if (pid === process.pid) {
+      return (
+        path !== sweepPath ||
+        observation.owner.ownerToken.startsWith(sweepIncarnation)
+      );
+    }
     try {
       // Signal zero checks existence without delivering a signal. Permission
       // errors and PID reuse conservatively defer stale-owner recovery.
@@ -1108,15 +1116,25 @@ export async function createPersistentOntologyQueryArtifactCache({
 
     while (true) {
       signal?.throwIfAborted();
-      const ownerToken = requireRandomIdentifier(randomIdentifier);
+      const sweeping = leaseDirectoryPath === sweepPath;
+      if (sweeping && !(await tryReclaimStaleLease(sweepPath))) return null;
+      const ownerToken = sweeping
+        ? `${sweepIncarnation}${randomUUID()}`
+        : requireRandomIdentifier(randomIdentifier);
+      // Stage the entire sweep privately. If another owner wins admission,
+      // cleanup must never use the shared name that now belongs to the winner.
+      const setupPath = sweeping
+        ? join(artifactLeaseParentDirectoryPath, `preparing-${ownerToken}`)
+        : leaseDirectoryPath;
       let createdLeaseDirectory = false;
+      let admittingSweep = false;
 
       try {
-        await fileSystem.mkdir(leaseDirectoryPath, { mode: 0o700 });
+        await fileSystem.mkdir(setupPath, { mode: 0o700 });
         createdLeaseDirectory = true;
 
         if (!isWindowsPlatform(platform)) {
-          await fileSystem.chmod(leaseDirectoryPath, 0o700);
+          await fileSystem.chmod(setupPath, 0o700);
         }
 
         const owner = {
@@ -1126,19 +1144,30 @@ export async function createPersistentOntologyQueryArtifactCache({
           ownerToken,
         };
         await writeFlushedPrivateFile({
-          path: join(leaseDirectoryPath, LEASE_OWNER_FILE_NAME),
+          path: join(setupPath, LEASE_OWNER_FILE_NAME),
           content: Buffer.from(`${JSON.stringify(owner)}\n`, "utf8"),
           fileSystem,
           platform,
           effectiveUserId,
         });
+        if (sweeping) {
+          await ensureManagedDirectory({
+            path: join(setupPath, ownerToken),
+            fileSystem,
+            platform,
+            effectiveUserId,
+          });
+          signal?.throwIfAborted();
+          admittingSweep = true;
+          await fileSystem.rename(setupPath, sweepPath);
+        }
         return ownerToken;
       } catch (error) {
         if (createdLeaseDirectory) {
           try {
             await removeManagedDirectoryTree({
               rootPath: repositoryRootPath,
-              directoryPath: leaseDirectoryPath,
+              directoryPath: setupPath,
               fileSystem,
               platform,
               effectiveUserId,
@@ -1150,6 +1179,9 @@ export async function createPersistentOntologyQueryArtifactCache({
             );
           }
 
+          signal?.throwIfAborted();
+          if (admittingSweep && (await inspectLeaseHeartbeat(sweepPath)))
+            return null;
           throw createInitializationError("UNSAFE_CACHE_DIRECTORY", error);
         }
 
@@ -1960,9 +1992,26 @@ export async function createPersistentOntologyQueryArtifactCache({
   /** Under a publication or population lease, veto proposals and wait for any active removal. */
   async function waitForPriorEvictions(digests, signal) {
     try {
-      const sweep = await readLeaseObservation(sweepPath);
-      if (!sweep?.owner) return;
-      const claims = join(sweepPath, sweep.owner.ownerToken);
+      // The token directory is published atomically with the sweep. A normal
+      // handoff cannot mix owner metadata with a successor's opened handle.
+      const sweep = await readStatsIfPresent(fileSystem, sweepPath);
+      if (!sweep) return;
+      verifyManagedStats({
+        stats: sweep,
+        expectedType: "directory",
+        platform,
+        effectiveUserId,
+      });
+      const names = await listChildNamesIfPresent(fileSystem, sweepPath);
+      const tokens = names.filter((name) => name !== LEASE_OWNER_FILE_NAME);
+      if (!tokens.length) return;
+      if (
+        tokens.length !== 1 ||
+        !SAFE_RANDOM_IDENTIFIER_PATTERN.test(tokens[0])
+      ) {
+        throw new Error("Unexpected eviction claim directory.");
+      }
+      const claims = join(sweepPath, tokens[0]);
       const directory = await readStatsIfPresent(fileSystem, claims);
       if (!directory) return;
       verifyManagedStats({
@@ -2101,7 +2150,6 @@ export async function createPersistentOntologyQueryArtifactCache({
     // A replacement owner gets a different directory. A suspended predecessor
     // cannot link, activate or remove claims in that successor's namespace.
     const claims = join(sweepPath, ownerToken);
-    await fileSystem.mkdir(claims, { mode: 0o700 });
     const sweep = await readLeaseObservation(sweepPath);
     if (sweep?.owner?.ownerToken !== ownerToken) return;
     const artifactFiles = await listCanonicalArtifactFiles();

@@ -2421,6 +2421,156 @@ describe("persistent ontology query-artifact cache eviction", () => {
     }
   });
 
+  test("recovers a stopped sweep when a container reuses the owner's PID", async () => {
+    const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-restart-");
+    try {
+      const cache = await createPersistentOntologyQueryArtifactCache({
+        ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+        ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+        maximumPersistentQueryArtifactCacheByteSize: 1,
+        leaseAcquisitionTimeoutMilliseconds: 0,
+      });
+      const index = await createArtifactFixture("old index");
+      await cache.installVerifiedArtifact(index);
+      const lease = join(
+        getRepositoryRootPath(cacheRoot),
+        "locks",
+        "artifacts",
+        "eviction.lease",
+      );
+      const owner = join(lease, "owner.json");
+      const token = "previous-incarnation";
+      await nodeFileSystem.mkdir(lease, { mode: 0o700 });
+      await nodeFileSystem.mkdir(join(lease, token), { mode: 0o700 });
+      await nodeFileSystem.writeFile(
+        owner,
+        JSON.stringify({
+          leaseOwnerKind: "universal_ontology_query_cache_lease_owner",
+          leaseOwnerFormatVersion: 1,
+          ownerProcessId: process.pid,
+          ownerToken: token,
+        }),
+        { mode: 0o600 },
+      );
+      await nodeFileSystem.link(
+        owner,
+        join(lease, token, `${index.expectedSha256}.active`),
+      );
+      await nodeFileSystem.utimes(owner, 1, 1);
+      await cache.withArtifactPopulationLease({
+        expectedSha256: index.expectedSha256,
+        operation: () => cache.readVerifiedArtifact(index),
+      });
+      await cache.prune({});
+      expect(await cache.readVerifiedArtifact(index)).toBeNull();
+    } finally {
+      await nodeFileSystem.rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  test("does not expose an ownerless sweep while its owner record is being written", async () => {
+    const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-setup-");
+    try {
+      const sweep = join(
+        getRepositoryRootPath(cacheRoot),
+        "locks",
+        "artifacts",
+        "eviction.lease",
+      );
+      let duringSetup;
+      let claimsMode;
+      const cache = await createPersistentOntologyQueryArtifactCache({
+        ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+        ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+        maximumPersistentQueryArtifactCacheByteSize: 1,
+        fileSystem: {
+          ...nodeFileSystem,
+          async open(path, ...args) {
+            if (basename(path) === "owner.json" && args[0] === "wx") {
+              duringSetup = await nodeFileSystem.readdir(dirname(sweep));
+            }
+            return nodeFileSystem.open(path, ...args);
+          },
+          async mkdir(path, options) {
+            // A restrictive umask can clear all requested owner permissions.
+            if (
+              process.platform !== "win32" &&
+              basename(dirname(path)).startsWith("preparing-")
+            )
+              return nodeFileSystem.mkdir(path, { ...options, mode: 0 });
+            return nodeFileSystem.mkdir(path, options);
+          },
+          async link(from, to) {
+            if (to.endsWith(".pending")) {
+              claimsMode = getPosixPermissionBits(
+                await nodeFileSystem.lstat(dirname(to)),
+              );
+            }
+            return nodeFileSystem.link(from, to);
+          },
+        },
+      });
+      const index = await createArtifactFixture("unused index");
+      await cache.installVerifiedArtifact(index);
+      await cache.prune({});
+      expect(duringSetup).toBeDefined();
+      expect(duringSetup).not.toContain(basename(sweep));
+      if (process.platform !== "win32") expect(claimsMode).toBe(0o700);
+      expect(await cache.readVerifiedArtifact(index)).toBeNull();
+    } finally {
+      await nodeFileSystem.rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  test("leaves an unrelated population usable during sweep owner turnover", async () => {
+    const { parent, cacheRoot } =
+      await createTemporaryCacheRoot("uo-turnover-");
+    try {
+      const sweep = join(
+        getRepositoryRootPath(cacheRoot),
+        "locks",
+        "artifacts",
+        "eviction.lease",
+      );
+      const owner = join(sweep, "owner.json");
+      let replaced = false;
+      async function replaceLease() {
+        await nodeFileSystem.rename(sweep, `${sweep}.release-old`);
+        await nodeFileSystem.mkdir(sweep, { mode: 0o700 });
+        await nodeFileSystem.writeFile(owner, "{}", { mode: 0o600 });
+        replaced = true;
+      }
+      const cache = await createPersistentOntologyQueryArtifactCache({
+        ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+        ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+        fileSystem: {
+          ...nodeFileSystem,
+          async open(path, ...args) {
+            if (!replaced && path === owner) await replaceLease();
+            return nodeFileSystem.open(path, ...args);
+          },
+          async readdir(path, ...args) {
+            if (!replaced && path === sweep) await replaceLease();
+            return nodeFileSystem.readdir(path, ...args);
+          },
+        },
+      });
+      await nodeFileSystem.mkdir(sweep, { mode: 0o700 });
+      await nodeFileSystem.writeFile(owner, "{}", { mode: 0o600 });
+      const artifact = await createArtifactFixture("population result");
+      await cache.withArtifactPopulationLease({
+        expectedSha256: artifact.expectedSha256,
+        operation: () => cache.installVerifiedArtifact(artifact),
+      });
+      expect(replaced).toBe(true);
+      expect(await cache.readVerifiedArtifact(artifact)).toEqual(
+        artifact.bytes,
+      );
+    } finally {
+      await nodeFileSystem.rm(parent, { recursive: true, force: true });
+    }
+  });
+
   test("a missed heartbeat cannot authorize publication during an outstanding removal", async () => {
     const { parent, cacheRoot } =
       await createTemporaryCacheRoot("uo-stale-delete-");

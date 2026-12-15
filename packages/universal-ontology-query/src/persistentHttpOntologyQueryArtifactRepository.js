@@ -541,13 +541,14 @@ export function createPersistentHttpOntologyQueryArtifactRepository({
     return runSharedCatalogInitialization({
       operationKey: parsedChannelName,
       signal,
-      async executeOperation({ signal: sharedSignal }) {
-        const snapshot = await initializeCatalogSnapshot(sharedSignal);
-        // A final waiter may cancel while an asynchronous warning is delivered.
-        sharedSignal.throwIfAborted();
-        pinnedCatalogSnapshot = snapshot;
-        return snapshot;
-      },
+      executeOperation: ({ signal: sharedSignal }) =>
+        initializeCatalogSnapshot(sharedSignal),
+    }).then((snapshot) => {
+      // Only a waiter accepting the result can pin it. All waiters may have
+      // cancelled between initialization and delivery of the shared promise.
+      signal?.throwIfAborted();
+      pinnedCatalogSnapshot ??= snapshot;
+      return pinnedCatalogSnapshot;
     });
   }
 

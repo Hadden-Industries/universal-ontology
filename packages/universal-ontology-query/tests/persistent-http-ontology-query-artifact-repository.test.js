@@ -403,9 +403,13 @@ describe("persistent HTTP ontology query-artifact repository", () => {
     }
   });
 
-  test.each(["catalog", "index"])(
-    "honors cancellation as the %s warning yields",
-    async (stage) => {
+  test.each([
+    ["catalog", 1],
+    ["catalog", 4],
+    ["index", 1],
+  ])(
+    "honors cancellation as the %s warning yields %i times",
+    async (stage, turns) => {
       const fixture = await createRepositoryFixture();
       const controller = new AbortController();
       try {
@@ -421,7 +425,7 @@ describe("persistent HTTP ontology query-artifact repository", () => {
             },
           }),
           async writeOperationalEvent() {
-            await Promise.resolve();
+            for (let turn = 0; turn < turns; turn += 1) await Promise.resolve();
             controller.abort();
           },
         });
