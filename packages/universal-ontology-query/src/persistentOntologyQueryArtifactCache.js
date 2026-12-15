@@ -394,12 +394,14 @@ async function writeFlushedPrivateFile({
     throw operationError;
   }
 
+  const stats = await fileSystem.lstat(path);
   verifyManagedStats({
-    stats: await fileSystem.lstat(path),
+    stats,
     expectedType: "file",
     platform,
     effectiveUserId,
   });
+  return stats;
 }
 
 async function removeOwnedProbePath(fileSystem, path) {
@@ -996,6 +998,12 @@ export async function createPersistentOntologyQueryArtifactCache({
     return { lastHeartbeatMilliseconds: ownerStats.mtimeMs };
   }
 
+  function isCurrentHeartbeat(heartbeat, now) {
+    return (
+      now - heartbeat.lastHeartbeatMilliseconds <= leaseStaleAfterMilliseconds
+    );
+  }
+
   async function tryReclaimStaleLease(leaseDirectoryPath) {
     let heartbeat;
 
@@ -1012,10 +1020,7 @@ export async function createPersistentOntologyQueryArtifactCache({
     const currentWallClockMilliseconds =
       requireWallClockDate(wallClockTime).getTime();
 
-    if (
-      currentWallClockMilliseconds - heartbeat.lastHeartbeatMilliseconds <=
-      leaseStaleAfterMilliseconds
-    ) {
+    if (isCurrentHeartbeat(heartbeat, currentWallClockMilliseconds)) {
       return false;
     }
 
@@ -1040,9 +1045,7 @@ export async function createPersistentOntologyQueryArtifactCache({
     );
     const detachedLeaseIsStillStale =
       !detachedHeartbeat ||
-      currentWallClockMilliseconds -
-        detachedHeartbeat.lastHeartbeatMilliseconds >
-        leaseStaleAfterMilliseconds;
+      !isCurrentHeartbeat(detachedHeartbeat, currentWallClockMilliseconds);
 
     if (!detachedLeaseIsStillStale) {
       try {
@@ -1620,6 +1623,7 @@ export async function createPersistentOntologyQueryArtifactCache({
   async function pruneChannelStateGenerations({
     ontologyQueryArtifactChannelName,
     committedGenerationPath,
+    linkedFileStats,
     signal,
   }) {
     const { generations } = await listChannelStateGenerations(
@@ -1642,6 +1646,15 @@ export async function createPersistentOntologyQueryArtifactCache({
     }
 
     if (!retainedGenerationPaths.has(committedGenerationPath)) {
+      // Discard only the hard link we created. Leaving a rejected generation
+      // here could reactivate it when an absent artifact is later refetched.
+      const current = await readStatsIfPresent(
+        fileSystem,
+        committedGenerationPath,
+      );
+      if (current && haveSameFileIdentity(current, linkedFileStats)) {
+        await fileSystem.unlink(committedGenerationPath);
+      }
       throw new Error(
         "The new channel generation could not be verified after installation.",
       );
@@ -1687,8 +1700,8 @@ export async function createPersistentOntologyQueryArtifactCache({
         canonicalState.ontologyQueryArtifactChannelName,
       );
     await assertStateReferencedArtifactsArePresent(canonicalState, signal);
-    return withLease({
-      leaseDirectoryPath: channelLeasePath(ontologyQueryArtifactChannelName),
+    return withChannelPublicationLeases({
+      state: canonicalState,
       signal,
       async operation() {
         // Revalidate after waiting for the lease so eviction or a corrupting
@@ -1701,9 +1714,10 @@ export async function createPersistentOntologyQueryArtifactCache({
         assertContainedPath(repositoryRootPath, temporaryPath);
         let operationError;
         let committedGenerationPath;
+        let linkedFileStats;
 
         try {
-          await writeFlushedPrivateFile({
+          linkedFileStats = await writeFlushedPrivateFile({
             path: temporaryPath,
             content: canonicalStateBytes,
             fileSystem,
@@ -1766,20 +1780,24 @@ export async function createPersistentOntologyQueryArtifactCache({
         await pruneChannelStateGenerations({
           ontologyQueryArtifactChannelName,
           committedGenerationPath,
+          linkedFileStats,
           signal,
         });
       },
     });
   }
 
+  function artifactLeasePath(expectedSha256) {
+    return join(artifactLeaseParentDirectoryPath, `${expectedSha256}.lease`);
+  }
+
   function withArtifactPopulationLease({ expectedSha256, signal, operation }) {
     requireSha256(expectedSha256, "expectedSha256");
-    const leaseDirectoryPath = join(
-      artifactLeaseParentDirectoryPath,
-      `${expectedSha256}.lease`,
-    );
-
-    return withLease({ leaseDirectoryPath, signal, operation });
+    return withLease({
+      leaseDirectoryPath: artifactLeasePath(expectedSha256),
+      signal,
+      operation,
+    });
   }
 
   async function listCanonicalArtifactFiles() {
@@ -1898,20 +1916,26 @@ export async function createPersistentOntologyQueryArtifactCache({
     }
   }
 
-  /** Acquire in the schema's fixed order so no channel can promote an eviction candidate mid-delete. */
-  function withChannelLeasesForEviction(signal, operation, index = 0) {
-    const channel = ONTOLOGY_QUERY_ARTIFACT_CHANNEL_NAME_VALUES[index];
-    if (channel === undefined) return operation();
-    return withLease({
-      leaseDirectoryPath: channelLeasePath(channel),
-      signal,
-      deferIfBusy: true,
-      operation: () =>
-        withChannelLeasesForEviction(signal, operation, index + 1),
-    });
+  /** Take unique artifact leases in fixed order before the channel lease to avoid circular waits. */
+  function withChannelPublicationLeases({ state, signal, operation }) {
+    const references = new Set([
+      state.ontologyQueryChannelManifestReference.sha256,
+      state.ontologyQueryCatalogReference.sha256,
+    ]);
+    const paths = [...references].sort().map(artifactLeasePath);
+    paths.push(channelLeasePath(state.ontologyQueryArtifactChannelName));
+    function acquire(index) {
+      if (index === paths.length) return operation();
+      return withLease({
+        leaseDirectoryPath: paths[index],
+        signal,
+        operation: () => acquire(index + 1),
+      });
+    }
+    return acquire(0);
   }
 
-  /** Scan without locks, then recheck retained references under the writers' leases only if over budget. */
+  /** A stale generation listing defers the sweep. Only over-budget candidates need an eviction lease. */
   async function prune({ protectedArtifactSha256Values = [], signal }) {
     signal?.throwIfAborted();
 
@@ -1925,17 +1949,18 @@ export async function createPersistentOntologyQueryArtifactCache({
       );
     }
 
-    const protectedDigests = new Set();
+    const callerProtected = new Set();
 
     for (const value of protectedArtifactSha256Values) {
-      protectedDigests.add(
+      callerProtected.add(
         requireSha256(value, "protectedArtifactSha256Values entry"),
       );
     }
 
     // A concurrent rotation can retire an observed generation and introduce
     // new references. Defer deletion until the next complete protection scan.
-    if (!(await addRetainedStateArtifactProtection(protectedDigests, signal))) {
+    const observed = new Set();
+    if (!(await addRetainedStateArtifactProtection(observed, signal))) {
       signal?.throwIfAborted();
       return;
     }
@@ -1947,8 +1972,10 @@ export async function createPersistentOntologyQueryArtifactCache({
     signal?.throwIfAborted();
     if (
       retainedArtifactByteSize <= maximumPersistentQueryArtifactCacheByteSize ||
-      artifactFiles.every((artifact) =>
-        protectedDigests.has(artifact.expectedSha256),
+      artifactFiles.every(
+        (artifact) =>
+          callerProtected.has(artifact.expectedSha256) ||
+          observed.has(artifact.expectedSha256),
       )
     )
       return;
@@ -1959,73 +1986,85 @@ export async function createPersistentOntologyQueryArtifactCache({
         left.path.localeCompare(right.path),
     );
 
-    await withChannelLeasesForEviction(signal, async () => {
+    // Yield to a publication already in progress. A writer that starts later
+    // shares the affected digest lease, never an unrelated channel-wide lock.
+    for (const channel of ONTOLOGY_QUERY_ARTIFACT_CHANNEL_NAME_VALUES) {
+      signal?.throwIfAborted();
+      const heartbeat = await readLeaseHeartbeat(channelLeasePath(channel));
       if (
-        !(await addRetainedStateArtifactProtection(protectedDigests, signal))
-      ) {
-        signal?.throwIfAborted();
+        heartbeat &&
+        isCurrentHeartbeat(
+          heartbeat,
+          requireWallClockDate(wallClockTime).getTime(),
+        )
+      )
         return;
-      }
-      await evictUnprotectedArtifacts(
-        artifactFiles,
-        protectedDigests,
-        retainedArtifactByteSize,
-        signal,
-      );
-    });
-  }
+    }
 
-  /** Only unlink unchanged candidates while protected generations are stable. */
-  async function evictUnprotectedArtifacts(
-    artifactFiles,
-    protectedDigests,
-    retainedArtifactByteSize,
-    signal,
-  ) {
+    let remainingBytes = retainedArtifactByteSize;
     for (const artifact of artifactFiles) {
       signal?.throwIfAborted();
 
+      if (remainingBytes <= maximumPersistentQueryArtifactCacheByteSize) break;
+      if (callerProtected.has(artifact.expectedSha256)) continue;
+
+      const complete = await withLease({
+        leaseDirectoryPath: artifactLeasePath(artifact.expectedSha256),
+        signal,
+        deferIfBusy: true,
+        async operation() {
+          // A rotation may have retired as well as added references. Rebuild
+          // the small retained set under the candidate's lease before removal.
+          const retained = new Set();
+          if (!(await addRetainedStateArtifactProtection(retained, signal)))
+            return false;
+          if (!retained.has(artifact.expectedSha256)) {
+            remainingBytes -= await evictUnchangedArtifact(artifact, signal);
+          }
+          return true;
+        },
+      });
+      signal?.throwIfAborted();
+      if (complete === false) return;
+    }
+  }
+
+  /** Return bytes no longer present, leaving a replaced or recently read artifact for the next sweep. */
+  async function evictUnchangedArtifact(artifact, signal) {
+    signal?.throwIfAborted();
+    try {
+      const currentStats = await fileSystem.lstat(artifact.path);
+      verifyManagedStats({
+        stats: currentStats,
+        expectedType: "file",
+        platform,
+        effectiveUserId,
+      });
+
       if (
-        retainedArtifactByteSize <= maximumPersistentQueryArtifactCacheByteSize
+        !haveSameFileIdentity(currentStats, artifact.stats) ||
+        currentStats.mtimeMs !== artifact.stats.mtimeMs
       ) {
-        break;
+        return 0;
       }
-      if (protectedDigests.has(artifact.expectedSha256)) continue;
 
-      try {
-        const currentStats = await fileSystem.lstat(artifact.path);
-        verifyManagedStats({
-          stats: currentStats,
-          expectedType: "file",
-          platform,
-          effectiveUserId,
-        });
-
-        if (
-          !haveSameFileIdentity(currentStats, artifact.stats) ||
-          currentStats.mtimeMs !== artifact.stats.mtimeMs
-        ) {
-          continue;
-        }
-
-        await fileSystem.unlink(artifact.path);
-        retainedArtifactByteSize -= artifact.stats.size;
-      } catch (error) {
-        if (isMissingPathError(error)) {
-          retainedArtifactByteSize -= artifact.stats.size;
-          continue;
-        }
-
-        // Never hold the writers' leases open for an asynchronous diagnostics sink.
-        void writeCacheOperationalEvent({
-          eventName: "ontology_query_artifact_cache_eviction_failed",
-          severity: "warning",
-          outcome: "incomplete",
-          safeErrorCode: "CACHE_EVICTION_INCOMPLETE",
-          cacheOutcome: "retained",
-          byteCount: artifact.stats.size,
-        });
+      await fileSystem.unlink(artifact.path);
+      return artifact.stats.size;
+    } catch (error) {
+      if (isMissingPathError(error)) {
+        return artifact.stats.size;
       }
+
+      // Never hold the digest lease open for an asynchronous diagnostics sink.
+      void writeCacheOperationalEvent({
+        eventName: "ontology_query_artifact_cache_eviction_failed",
+        severity: "warning",
+        outcome: "incomplete",
+        safeErrorCode: "CACHE_EVICTION_INCOMPLETE",
+        cacheOutcome: "retained",
+        byteCount: artifact.stats.size,
+      });
+      return 0;
     }
   }
 
