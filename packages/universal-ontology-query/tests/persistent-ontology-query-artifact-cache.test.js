@@ -1996,6 +1996,71 @@ describe("persistent ontology query-artifact cache leases and channel state", ()
     },
   );
 
+  test.each([false, true])(
+    "reconciles an alias group shrinking twice with a staging link present %s",
+    async (staged) => {
+      const { parent, cacheRoot } =
+        await createTemporaryCacheRoot("uo-shrinking-");
+      try {
+        const options = {
+          ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+          ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+        };
+        const writer =
+          await createPersistentOntologyQueryArtifactCache(options);
+        const { state } = await createInstalledStateFixture(writer);
+        const root = getRepositoryRootPath(cacheRoot);
+        const directory = join(root, "channels", "stable");
+        const name = (number) =>
+          join(directory, `state-${String(number).padStart(16, "0")}.json`);
+        await nodeFileSystem.writeFile(
+          name(1),
+          serializeCanonicalOntologyQueryChannelLastKnownGoodState(state),
+          { mode: 0o600 },
+        );
+        for (const n of [2, 3, 4]) await nodeFileSystem.link(name(1), name(n));
+        if (staged)
+          await nodeFileSystem.link(
+            name(1),
+            join(root, "temporary", "channel-state-stable-lost.json"),
+          );
+        let pass = 0;
+        const observer = await createPersistentOntologyQueryArtifactCache({
+          ...options,
+          fileSystem: {
+            ...nodeFileSystem,
+            async readdir(path, settings) {
+              const names = await nodeFileSystem.readdir(path, settings);
+              return path === directory ? names.sort() : names;
+            },
+            async lstat(path) {
+              const stats = await nodeFileSystem.lstat(path);
+              if (pass === 1 && path === name(2)) {
+                await nodeFileSystem.unlink(name(3));
+                pass = 2;
+              } else if (pass === 2 && path === name(1)) {
+                await nodeFileSystem.unlink(name(2));
+                pass = 3;
+              }
+              return stats;
+            },
+          },
+        });
+        pass = 1;
+        const result = await observer.readLastKnownGoodChannelState({
+          ontologyQueryArtifactChannelName: "stable",
+        });
+        expect(pass).toBe(3);
+        expect((await nodeFileSystem.lstat(name(4))).nlink).toBe(
+          staged ? 3 : 2,
+        );
+        expect(result).toEqual(staged ? null : state);
+      } finally {
+        await nodeFileSystem.rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
   test("a lost admission acknowledgment preserves the fallback already accepted by a successor", async () => {
     const { parent, cacheRoot } =
       await createTemporaryCacheRoot("uo-admitted-");

@@ -1593,31 +1593,41 @@ export async function createPersistentOntologyQueryArtifactCache({
       if (aliases.every(({ stats }) => stats.nlink <= aliases.length)) continue;
       // Refresh an ambiguous group together. A removed or replaced name must
       // not explain a surviving link that belongs to a publisher's staging file.
-      const survivors = [];
-      try {
-        for (const entry of aliases) {
-          const current = await readStatsIfPresent(fileSystem, entry.path);
-          if (!current || !haveSameFileIdentity(entry.stats, current)) {
-            complete = false;
-            entry.provisional = true;
-            continue;
+      let candidates = aliases;
+      while (candidates.length) {
+        const survivors = [];
+        try {
+          for (const entry of candidates) {
+            const current = await readStatsIfPresent(fileSystem, entry.path);
+            if (!current || !haveSameFileIdentity(entry.stats, current)) {
+              complete = false;
+              entry.provisional = true;
+              continue;
+            }
+            verifyManagedStats({
+              stats: current,
+              expectedType: "file",
+              platform,
+              effectiveUserId,
+            });
+            entry.stats = current;
+            survivors.push(entry);
           }
-          verifyManagedStats({
-            stats: current,
-            expectedType: "file",
-            platform,
-            effectiveUserId,
-          });
-          entry.stats = current;
-          survivors.push(entry);
+        } catch (error) {
+          throw createInitializationError("UNSAFE_CACHE_DIRECTORY", error);
         }
-      } catch (error) {
-        throw createInitializationError("UNSAFE_CACHE_DIRECTORY", error);
+        // Only a strictly smaller group can require another pass. A link count
+        // sampled before the loss cannot classify the reduced group.
+        if (survivors.length < candidates.length) {
+          candidates = survivors;
+          continue;
+        }
+        const provisional = survivors.some(
+          ({ stats }) => stats.nlink > survivors.length,
+        );
+        for (const entry of survivors) entry.provisional = provisional;
+        break;
       }
-      const provisional = survivors.some(
-        ({ stats }) => stats.nlink > survivors.length,
-      );
-      for (const entry of survivors) entry.provisional = provisional;
     }
     generations.sort((left, right) => right.generation - left.generation);
     return { generations, complete };
