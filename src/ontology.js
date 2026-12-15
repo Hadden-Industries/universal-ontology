@@ -38,11 +38,13 @@ function renderCreator(value) {
   const web = /^https?:\/\/[^/?#]/iu.test(value);
   const urn = /^urn:[a-z0-9][a-z0-9-]{0,30}[a-z0-9]:[^/?#]/iu.test(value);
   // URL parsing alone can silently repair whitespace and backslashes.
-  if (
-    (!web && !urn) ||
-    /[\s\\<>"{}|^]|\p{Cc}|%(?![a-f0-9]{2})/iu.test(value) ||
-    !URL.canParse(value)
-  ) {
+  if ((!web && !urn) || /[\s\\<>"{}|^]|\p{Cc}|%(?![a-f0-9]{2})/iu.test(value)) {
+    return escapeHTML(value);
+  }
+  try {
+    const destination = new URL(value);
+    if (web && !destination.hostname) return escapeHTML(value);
+  } catch {
     return escapeHTML(value);
   }
   return createLink(value, true);

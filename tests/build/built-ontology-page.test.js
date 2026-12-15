@@ -469,6 +469,7 @@ test("loads the built master page and downloads its materialized CSV and full XM
       "urn:example:",
       "https://example.test/a name",
       "https:///incorrect",
+      "https://[invalid]",
     ];
     const linkedCreators = [
       "https://example.test/people?id=1&lang=en",
@@ -493,9 +494,15 @@ test("loads the built master page and downloads its materialized CSV and full XM
         ),
       }),
     );
+    // Older browsers have the URL constructor without the newer static parser.
+    await page.addInitScript(() => {
+      delete URL.canParse;
+    });
     await page.goto(`${server.origin}/ontology/universal/core/20190201.html`, {
       waitUntil: "networkidle",
     });
+    expect(await page.evaluate(() => typeof URL.canParse)).toBe("undefined");
+    expect(failures).toEqual([]);
     const cells = page.locator("#table-body td:nth-child(8)");
     expect(await cells.allTextContents()).toEqual(creators);
     expect(await cells.locator("em").count()).toBe(0);
