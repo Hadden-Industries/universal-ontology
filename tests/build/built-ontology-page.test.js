@@ -456,6 +456,67 @@ test("loads the built master page and downloads its materialized CSV and full XM
       }
     }
     expect(failures).toEqual([]);
+    // The historical creator property can hold a name or an identifier.
+    // Keep the built renderer and versioned projection real for both shapes.
+    const literalCreators = [
+      "Maksym Shostak",
+      "Name <em>and</em> & Co.",
+      "../people/creator",
+      "mailto:author@example.test",
+      "https://",
+      "http:relative",
+      "urn:missing",
+      "urn:example:",
+      "https://example.test/a name",
+      "https:///incorrect",
+    ];
+    const linkedCreators = [
+      "https://example.test/people?id=1&lang=en",
+      "http://example.test/person",
+      "urn:example:author",
+      "HTTPS://example.test/profile",
+    ];
+    const creators = [...literalCreators, ...linkedCreators];
+    await page.route("**/ontology/universal/core/20190201.jsonld", (route) =>
+      route.fulfill({
+        contentType: "application/ld+json",
+        body: JSON.stringify(
+          creators.map((creator, index) => ({
+            "@id": `${ontologyBase}Author${index}`,
+            "@type": ["http://www.w3.org/2002/07/owl#Class"],
+            "http://purl.org/dc/elements/1.1/creator": [
+              creator === linkedCreators[1]
+                ? { "@id": creator }
+                : { "@value": creator },
+            ],
+          })),
+        ),
+      }),
+    );
+    await page.goto(`${server.origin}/ontology/universal/core/20190201.html`, {
+      waitUntil: "networkidle",
+    });
+    const cells = page.locator("#table-body td:nth-child(8)");
+    expect(await cells.allTextContents()).toEqual(creators);
+    expect(await cells.locator("em").count()).toBe(0);
+    expect(
+      await cells.locator("a").evaluateAll((anchors) =>
+        anchors.map((anchor) => ({
+          text: anchor.textContent,
+          href: anchor.getAttribute("href"),
+          target: anchor.target,
+          rel: anchor.rel,
+        })),
+      ),
+    ).toEqual(
+      linkedCreators.map((href) => ({
+        text: href,
+        href,
+        target: "_blank",
+        rel: "noopener noreferrer",
+      })),
+    );
+    expect(failures).toEqual([]);
     const unavailable = await browser.newPage();
     await unavailable.route("https://fonts.googleapis.com/**", (route) =>
       route.fulfill({ contentType: "text/css", body: "" }),

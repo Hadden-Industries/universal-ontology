@@ -28,6 +28,27 @@ function createLink(value, forceLink = false) {
 }
 
 /**
+ * Creators are lexical values, including literal names in early releases.
+ * Require an explicit web authority or a URN namespace and value before
+ * parsing without a page base. Preserve the authored spelling in either case.
+ * @param {string} value - The projected creator.
+ * @returns {string} An escaped label or a link to the supplied destination.
+ */
+function renderCreator(value) {
+  const web = /^https?:\/\/[^/?#]/iu.test(value);
+  const urn = /^urn:[a-z0-9][a-z0-9-]{0,30}[a-z0-9]:[^/?#]/iu.test(value);
+  // URL parsing alone can silently repair whitespace and backslashes.
+  if (
+    (!web && !urn) ||
+    /[\s\\<>"{}|^]|\p{Cc}|%(?![a-f0-9]{2})/iu.test(value) ||
+    !URL.canParse(value)
+  ) {
+    return escapeHTML(value);
+  }
+  return createLink(value, true);
+}
+
+/**
  * Safely escapes a string for inclusion in HTML to prevent XSS.
  * @param {any} str - The input to escape.
  * @returns {string} The escaped HTML string.
@@ -375,7 +396,7 @@ export class OntologyUIController {
       <td><span class="code-text">${row.references
         .map((reference) => createLink(reference))
         .join("<br>")}</span></td>
-      <td><span class="code-text">${createLink(row.creator, true)}</span></td>
+      <td><span class="code-text">${renderCreator(row.creator)}</span></td>
       <td>${escapeHTML(row.createdAt).replace("T", "<wbr>T")}</td>
       <td>${escapeHTML(row.modifiedAt).replace("T", "<wbr>T")}</td>
       <td class="wrap-text"><span class="code-text">${superclassesHtml}</span></td>
