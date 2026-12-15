@@ -1583,18 +1583,19 @@ export async function createPersistentOntologyQueryArtifactCache({
 
     // Older writers could replay one successful link under another generation
     // number. Only links beyond those completed names indicate a reservation.
-    const aliasCounts = new Map();
-    const identity = ({ stats }) => `${stats.dev}:${stats.ino}`;
+    const aliasesByIdentity = new Map();
     for (const entry of generations) {
-      const key = identity(entry);
-      aliasCounts.set(key, (aliasCounts.get(key) ?? 0) + 1);
+      const key = `${entry.stats.dev}:${entry.stats.ino}`;
+      if (!aliasesByIdentity.has(key)) aliasesByIdentity.set(key, []);
+      aliasesByIdentity.get(key).push(entry);
     }
-    for (const entry of generations) {
-      const aliases = aliasCounts.get(identity(entry));
-      if (entry.stats.nlink > aliases) {
-        // A replay alias can disappear or be replaced without a missing-path
-        // error. Refresh only identities whose extra links remain unexplained.
-        try {
+    for (const aliases of aliasesByIdentity.values()) {
+      if (aliases.every(({ stats }) => stats.nlink <= aliases.length)) continue;
+      // Refresh an ambiguous group together. A removed or replaced name must
+      // not explain a surviving link that belongs to a publisher's staging file.
+      const survivors = [];
+      try {
+        for (const entry of aliases) {
           const current = await readStatsIfPresent(fileSystem, entry.path);
           if (!current || !haveSameFileIdentity(entry.stats, current)) {
             complete = false;
@@ -1608,11 +1609,15 @@ export async function createPersistentOntologyQueryArtifactCache({
             effectiveUserId,
           });
           entry.stats = current;
-        } catch (error) {
-          throw createInitializationError("UNSAFE_CACHE_DIRECTORY", error);
+          survivors.push(entry);
         }
+      } catch (error) {
+        throw createInitializationError("UNSAFE_CACHE_DIRECTORY", error);
       }
-      entry.provisional = entry.stats.nlink > aliases;
+      const provisional = survivors.some(
+        ({ stats }) => stats.nlink > survivors.length,
+      );
+      for (const entry of survivors) entry.provisional = provisional;
     }
     generations.sort((left, right) => right.generation - left.generation);
     return { generations, complete };

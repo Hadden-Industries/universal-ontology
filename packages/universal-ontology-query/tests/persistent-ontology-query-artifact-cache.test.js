@@ -1927,6 +1927,75 @@ describe("persistent ontology query-artifact cache leases and channel state", ()
     },
   );
 
+  test.each([2, 3])(
+    "retiring replay alias %i cannot admit a still-staged survivor",
+    async (retiring) => {
+      const { parent, cacheRoot } =
+        await createTemporaryCacheRoot("uo-surviving-");
+      try {
+        const options = {
+          ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+          ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+        };
+        const writer =
+          await createPersistentOntologyQueryArtifactCache(options);
+        const { state } = await createInstalledStateFixture(writer);
+        await writer.installLastKnownGoodChannelState({ state });
+        const root = getRepositoryRootPath(cacheRoot);
+        const directory = join(root, "channels", "stable");
+        const staging = join(
+          root,
+          "temporary",
+          "channel-state-stable-replay.json",
+        );
+        await nodeFileSystem.writeFile(
+          staging,
+          serializeCanonicalOntologyQueryChannelLastKnownGoodState({
+            ...state,
+            channelManifestHttpValidator: {
+              entityTag: '"pending"',
+              lastModifiedHttpDate: null,
+            },
+          }),
+          { mode: 0o600 },
+        );
+        const generation = (n) =>
+          join(directory, `state-000000000000000${n}.json`);
+        await nodeFileSystem.link(staging, generation(2));
+        await nodeFileSystem.link(staging, generation(3));
+        let inspecting = false;
+        const observer = await createPersistentOntologyQueryArtifactCache({
+          ...options,
+          fileSystem: {
+            ...nodeFileSystem,
+            async readdir(path, settings) {
+              const names = await nodeFileSystem.readdir(path, settings);
+              return path === directory ? names.sort() : names;
+            },
+            async lstat(path) {
+              const stats = await nodeFileSystem.lstat(path);
+              if (inspecting && path === generation(3)) {
+                await nodeFileSystem.unlink(generation(retiring));
+                inspecting = false;
+              }
+              return stats;
+            },
+          },
+        });
+        inspecting = true;
+        expect(
+          await observer.readLastKnownGoodChannelState({
+            ontologyQueryArtifactChannelName: "stable",
+          }),
+        ).toEqual(state);
+        expect(inspecting).toBe(false);
+        expect((await nodeFileSystem.lstat(staging)).nlink).toBe(2);
+      } finally {
+        await nodeFileSystem.rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
   test("a lost admission acknowledgment preserves the fallback already accepted by a successor", async () => {
     const { parent, cacheRoot } =
       await createTemporaryCacheRoot("uo-admitted-");
