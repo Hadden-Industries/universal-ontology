@@ -62,7 +62,8 @@ Two drafts exist; the reference-data draft's reuse of `20260714` is the concrete
 - Python 3.14.7 in `.venv` with pip 26.2.1.
   Native `pip lock` (PEP 751) exists but is experimental and hashed only the running platform's wheels when tried, which is why a resolver was selected (decision 1 below).
   `rdflib 7.6.0` was installed; `pyshacl` was not until the locked setup ran.
-- Java: an Oracle JDK was briefly installed and rejected; Temurin JDK 25.0.4.1+1 replaced it (decision 2 below). `PATH`/`JAVA_HOME` still resolve the older Temurin 25.0.4+7 JRE, so qualification commands must name the JDK path explicitly.
+- Java: an Oracle JDK was briefly installed and rejected; Temurin JDK 25.0.4.1+1 replaced it (decision 2 below).
+  `PATH`/`JAVA_HOME` still resolve the older Temurin 25.0.4+7 JRE, so qualification commands must name the JDK path explicitly.
   Jena 6.2.0 not installed.
 - Linux qualification is unavailable locally; it requires the approved workflow.
 

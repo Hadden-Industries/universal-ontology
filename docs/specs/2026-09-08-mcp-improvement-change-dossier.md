@@ -32,7 +32,8 @@ A recommendation may close with evidence that the behaviour already exists, or w
 The [original advisory review](../reviews/mcp-modernization-pass.md) is retained unchanged in the repository as SRC-001.
 Corrections, evidence and accepted decisions belong in this dossier; retaining the source does not accept its recommendations.
 
-This dossier is the evolving decision/evidence record. The [approved Issue body](2026-09-08-mcp-workspace-modernization-issue-body.md) contains the normative requirements and design now captured in [baseline v2](../sdlc/baselines/issue-25/v2.json).
+This dossier is the evolving decision/evidence record.
+The [approved Issue body](2026-09-08-mcp-workspace-modernization-issue-body.md) contains the normative requirements and design now captured in [baseline v2](../sdlc/baselines/issue-25/v2.json).
 These artefacts' consumers are Max when accepting intent and trade-offs, an implementer working from that accepted revision, and reviewers checking outcome and evidence.
 Separate documents are needed only when a decision or handoff benefits from them.
 
@@ -78,7 +79,8 @@ Source inspection, fixture-based integration tests, consumer schema validation a
 
 The [adoption record's MCP SDK section](../sdlc/adoption.md#mcp-sdk-embedded-fast-uri) also constrains future SDK work: it records bundled `fast-uri` and the assessed application boundary.
 EVD-004 refreshed the specific upstream issue and installed provider identity; it was not a comprehensive new advisory assessment.
-Recheck it at a relevant SDK/integration decision; this dossier neither reopens a completed local repair nor declares the upstream condition resolved. The installed SDK `LICENSE` was read: its Apache-2.0/MIT transition and documentation terms are more specific than its package metadata's MIT label.
+Recheck it at a relevant SDK/integration decision; this dossier neither reopens a completed local repair nor declares the upstream condition resolved.
+The installed SDK `LICENSE` was read: its Apache-2.0/MIT transition and documentation terms are more specific than its package metadata's MIT label.
 A new adoption must inspect the exact selected release and actual rights decision again.
 
 ## 3. Motivation and purpose anchor
@@ -133,7 +135,8 @@ Route each independently accepted increment on its real impact, without splittin
 
 ### Decision owner
 
-Max, as repository/product owner. Scope is confirmed in DEC-001, purpose/benefits and maintainer profile in DEC-007, and the supported native workspace development direction in DEC-003.
+Max, as repository/product owner.
+Scope is confirmed in DEC-001, purpose/benefits and maintainer profile in DEC-007, and the supported native workspace development direction in DEC-003.
 SRC-015 accepts the concrete interfaces, preservation criteria and R2 slice strategy.
 Additional product obligations require a new scope decision.
 Apply existing SDLC rules directly instead of presenting them as optional product preferences.
@@ -164,7 +167,8 @@ Sections 5 and 8 preserve the capability findings and remaining proof gaps.
 
 ### Required artifacts
 
-This dossier, accepted plan, prepared normative Issue body and exact configuration proposal have distinct acceptance/implementation consumers. R0/R1 work may use an accepted task/ordinary PR brief.
+This dossier, accepted plan, prepared normative Issue body and exact configuration proposal have distinct acceptance/implementation consumers.
+R0/R1 work may use an accepted task/ordinary PR brief.
 R2 implementation requires an actually accepted Issue revision captured and merged as a protected prior baseline.
 The accepted thin plan coordinates the material cross-consumer changes.
 Reuse SRC-003 without fabricating a historical baseline under the new method.
@@ -256,14 +260,16 @@ REQ-006 does not require metadata generation.
 | REQ-006: Preserve release identity/provenance consistency and assess applicable established practices for metadata ownership and maintenance. CON-001/002, OUT-001/002.                                                                         | AC-006: Selected artifacts validate using the applicable consumer-owned schema/native tool and agree on accepted identity/version relationships. Reuse existing validation. A supported ownership/maintenance improvement may retain the same detection coverage; a claim of stronger detection requires a previously uncovered inconsistency and sensitivity evidence. Local validity does not establish registry acceptance, public artifact existence, signing authority or publication readiness.                                                                                                                                                                                                                                                |
 
 Traceability: MOT-001/003 -> MOT-004 -> OUT-001 -> REQ-001/002/003/006; MOT-002/005 -> MOT-004 -> OUT-002 -> REQ-003/004/005/006.
-CON-001/002 constrain all selected requirements; REQ-004 expresses an existing mandatory policy. CLM-012/017/018 have no accepted new consumer outcome and therefore do not acquire implementation tasks.
+CON-001/002 constrain all selected requirements; REQ-004 expresses an existing mandatory policy.
+CLM-012/017/018 have no accepted new consumer outcome and therefore do not acquire implementation tasks.
 OUT-002's benefits are accepted; actual improvement observations remain to be established.
 CLM-019's source priorities remain unsupported assessments.
 
 ## 7. Quality scenarios for consequential decisions
 
 Owner for all scenarios: Max.
-SRC-015 accepts these preservation/design constraints, not new production SLOs. Set any additional cost/latency/availability target only from a real workload and owner decision; this draft invents none.
+SRC-015 accepts these preservation/design constraints, not new production SLOs.
+Set any additional cost/latency/availability target only from a real workload and owner decision; this draft invents none.
 
 | Scenario / links / priority                                                                      | Source, stimulus, artifact and environment                                                                                                                                                                                            | Required response and measure                                                                                                                                                                                                                                                                                                                                                                                                          | Verification and production signal                                                                                                                                                                                                                                                                                                                              | Rationale, uncertainty and risk                                                                                                                                                                                       |
 | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -297,7 +303,9 @@ Bring consequential choices for acceptance once concrete; a generated label cann
 
 Research status: this dossier contains repository characterization, bounded native SDK release/capability research and a source/package ownership comparison.
 It is **not** completed selection or integration proof for every candidate design.
-Before consequential selection, compare existing repository/standard/platform/dependency capabilities and credible maintained alternatives requirement by requirement; consider supported configuration, composition and extension. Record current exact releases and rights, then justify only a residual custom gap. A missing prototype/tool is an integration gap, not a reason to choose an older release or invent a replacement.
+Before consequential selection, compare existing repository/standard/platform/dependency capabilities and credible maintained alternatives requirement by requirement; consider supported configuration, composition and extension.
+Record current exact releases and rights, then justify only a residual custom gap.
+A missing prototype/tool is an integration gap, not a reason to choose an older release or invent a replacement.
 No dependency is newly selected, installed, or granted rights clearance by this dossier.
 
 ### Inherited acceptance boundaries and missing evidence
@@ -364,7 +372,8 @@ It is not a qualified replacement for all current obligations; exact new artifac
 Adding a framework is not required to reuse the already published SDK media-type helper.
 
 The existing SDK rights and embedded-dependency boundary remain applicable.
-EVD-004 confirms the full Apache-2.0/MIT transition and CC-BY-4.0 documentation text; a registry or generated-notice `MIT` label alone does not express those terms. The embedded `fast-uri` condition remains unrepaired; source/hash continuity is not a new security verdict.
+EVD-004 confirms the full Apache-2.0/MIT transition and CC-BY-4.0 documentation text; a registry or generated-notice `MIT` label alone does not express those terms.
+The embedded `fast-uri` condition remains unrepaired; source/hash continuity is not a new security verdict.
 Reassess the selected integration under the existing adoption rules, with accurate notices and applicable independent checks.
 No fork, shim, unreleased-source adoption or dependency downgrade is selected here.
 
@@ -385,7 +394,9 @@ SRC-012 selects the MCP workspace development direction; the shared-module inter
 | Make the MCP workspace the development boundary for MCP-owned code — direction accepted             | Co-locates source, package identity, direct dependencies and native focused build/test entry points as the contributor's starting point. | Requires coherent source/dependency/verification ownership, not just relocation. Resolve the shared-query dependency and repository-owned loopback/build composition explicitly. Root-wide verification still covers shared consumers.                             |
 | Give shared ontology-query semantics their own workspace as part of that design                     | Can expose a domain-appropriate API to both website and MCP without making website semantics depend on an MCP-private module.            | Requires browser-safe and Node-specific interfaces, shared projection ownership, all consumer imports and wider verification changes. A separate package need not become a separately published product. This choice depends on the intended development boundary. |
 
-The current [bundle builder](https://github.com/Hadden-Industries/universal-ontology/blob/3fb366318c10026b5e6920b8bff498627c063f7e/scripts/distribution/buildUniversalOntologyMcpApplicationBundle.js) already restricts source/dependency inputs, records esbuild inputs and separately attributes components embedded in the SDK. Relocation alone does not establish smaller bundles or correct those embedded components. Its root dependency metadata resolution and runtime/root/workspace version ownership need explicit reassessment if source ownership changes.
+The current [bundle builder](https://github.com/Hadden-Industries/universal-ontology/blob/3fb366318c10026b5e6920b8bff498627c063f7e/scripts/distribution/buildUniversalOntologyMcpApplicationBundle.js) already restricts source/dependency inputs, records esbuild inputs and separately attributes components embedded in the SDK.
+Relocation alone does not establish smaller bundles or correct those embedded components.
+Its root dependency metadata resolution and runtime/root/workspace version ownership need explicit reassessment if source ownership changes.
 
 Moving JavaScript into a workspace also requires coordinated lint/format coverage and source-specific lint rules.
 A shared-query workspace additionally affects [website check routing](../../scripts/selectPullRequestChecks.js) and the [browser build fixture](../../tests/build/built-ontology-page.test.js).
@@ -398,7 +409,8 @@ A private projection policy workspace describes that responsibility more accurat
 Existing historical source interpretation is retained as domain policy, not replaced by a new compatibility layer.
 
 The query workspace can then expose explicit domain/query, schema, artifact and repository interfaces, with Node-only repositories kept out of the browser graph.
-The MCP workspace stays CLI-only: its development/build dependencies produce the existing prebuilt bundle, and its tarball requires no private workspace packages or install-time compilation. Move actual private source/tooling consumers with their owner rather than advertising package exports pointing to unshipped source.
+The MCP workspace stays CLI-only: its development/build dependencies produce the existing prebuilt bundle, and its tarball requires no private workspace packages or install-time compilation.
+Move actual private source/tooling consumers with their owner rather than advertising package exports pointing to unshipped source.
 The linked plan records exact predicted boundaries and the necessary root orchestration, installer, asset-copy, verification and metadata effects.
 
 ## 9. Establish the accepted baseline before implementation
@@ -490,7 +502,8 @@ SRC-015 supplies the subsequent concrete design acceptance.
 The preceding preparation task was `mcp-accepted-design-baseline-preparation`, R0 with no new functionality.
 Its local checks cannot replace the real accepted Issue or merged R2 baseline.
 
-The authorized publication/capture task is `mcp-approved-issue-baseline`, R0 with no new functionality, using SRC-016 as intent. It created Issue #25 and native captures v1/v2.
+The authorized publication/capture task is `mcp-approved-issue-baseline`, R0 with no new functionality, using SRC-016 as intent.
+It created Issue #25 and native captures v1/v2.
 Exact comparison exposed v1's decoding defect; native validation accepts v2 and rejects v1 against the same live Issue.
 The configuration proposal's technical sections remained byte-identical after the approval-only amendment: SHA-256 `0f58c14b6dc745a454d0af539d9f323c0d45beec2dfb122d745bbbaf96066800`.
 This is the UTF-8 hash from its `## 1.` heading through the end, not its complete revision 1 file identity.

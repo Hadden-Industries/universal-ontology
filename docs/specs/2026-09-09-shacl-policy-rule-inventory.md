@@ -4,7 +4,8 @@ Status: proposed baseline evidence, reconciled 12 September 2026 after Max's fin
 The source observations retain their original dates/hashes; dispositions now reflect the accepted decisions in the [dossier](2026-09-09-shacl-policy-source-of-truth-dossier.md).
 No operational editing policy, ontology data or protected implementation baseline is changed here.
 
-This completes the static Wiki/Python mapping for SLICE-000 of the [plan](../plans/2026-09-09-shacl-policy-source-of-truth.md). Executable fixtures, full latest-active/candidate qualification, independent assurance and protected baseline capture remain future work.
+This completes the static Wiki/Python mapping for SLICE-000 of the [plan](../plans/2026-09-09-shacl-policy-source-of-truth.md).
+Executable fixtures, full latest-active/candidate qualification, independent assurance and protected baseline capture remain future work.
 After migration retain this inventory as historical evidence; the canonical SHACL graph owns the active EP-* rules.
 
 ## Frozen sources and evidence limits
@@ -150,7 +151,8 @@ ISO/IEC 11179-3 cf348907763d9522a1214fb2b570ef89500136831458393617d1e6a63aae4d06
 ```
 
 Reference-data contains 139 explicitly typed Datasets and 147 Distributions.
-None of the five current graphs has an explicitly punned Class/NamedIndividual subject or a subject in `https://haddenindustries.com/ontology/label/`. Absence in this corpus does not excuse missing punning/target fixtures.
+None of the five current graphs has an explicitly punned Class/NamedIndividual subject or a subject in `https://haddenindustries.com/ontology/label/`.
+Absence in this corpus does not excuse missing punning/target fixtures.
 
 An XML header inventory of all 159 non-`-full`, extensionless `src/` ontology artifacts found no XML parse errors.
 This was not a historical RDF or SHACL audit.
@@ -261,7 +263,8 @@ Closed quality-check Issues #2/#3 are antecedents.
 The earlier discovery note predates Issue #31; do not create a duplicate Issue.
 No remote write is performed by this revision.
 
-The accepted domain decisions are recorded; capture/merge the actually accepted implementation baseline before R2 work. Native baseline/schema/format checks do not establish human agreement or SHACL conformance.
+The accepted domain decisions are recorded; capture/merge the actually accepted implementation baseline before R2 work.
+Native baseline/schema/format checks do not establish human agreement or SHACL conformance.
 The protected baseline was absent from the inspected local main on 12 September.
 
 Earlier document/source-index checks mapped all 58 assertion call sites and 33 Wiki groups; those source identities remain unchanged.

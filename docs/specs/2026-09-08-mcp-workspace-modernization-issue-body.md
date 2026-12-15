@@ -8,7 +8,9 @@ Shared website, WebMCP, artifact-production and distribution consumers must reta
 
 Max accepted the concrete design on 2026-09-08 in the originating Codex task: "This concrete design captures what I want - proceed".
 This followed presentation of MCP improvement dossier revision 6 and implementation-plan revision 1.
-The design interview is complete; implementation, configuration and remote/Git gates remain distinct. This Issue body transcribes the accepted requirements and design so its eventual baseline snapshot is self-contained. It does not claim a baseline has already been captured/merged or that implementation evidence has passed.
+The design interview is complete; implementation, configuration and remote/Git gates remain distinct.
+This Issue body transcribes the accepted requirements and design so its eventual baseline snapshot is self-contained.
+It does not claim a baseline has already been captured/merged or that implementation evidence has passed.
 
 ## Accepted behaviour and prohibited effects
 
@@ -22,7 +24,8 @@ The design interview is complete; implementation, configuration and remote/Git g
 | REQ-006 — Preserve identity/provenance with accurate metadata ownership.                    | AC-006: The MCP workspace manifest owns the MCP package/runtime version relationship; the root application version is no longer MCP runtime authority. Preserve current public package/runtime identity and version during this increment. Validate real artifacts against applicable consumer schemas/native tools and retain cross-artifact checks, accurate component attribution, notices and provenance. Ownership improvement need not add detector coverage; stronger detection claims require independent sensitivity evidence. Local validity does not establish Registry/publication acceptance.                                    |
 
 The two tools remain `search_entities` and `resolve_entity`.
-Installed service transport remains stdio; loopback HTTP remains development/compatibility. No hosted endpoint, publication campaign, new resources/prompts/UI, host-specific Apps feature, new protocol-logging feature, independently published shared package, support removal or ontology/query/cache format migration is included.
+Installed service transport remains stdio; loopback HTTP remains development/compatibility.
+No hosted endpoint, publication campaign, new resources/prompts/UI, host-specific Apps feature, new protocol-logging feature, independently published shared package, support removal or ontology/query/cache format migration is included.
 
 ## Constraints, evidence and owners
 
@@ -35,7 +38,9 @@ Native Codex Security owns any authorized vulnerability assessment; independent 
 The modernization advisory is evidence input, not normative requirements or severity.
 Its repository copy is unchanged, SHA-256 `17758d4fead6614b37c17b28ca7c6828bba4333b34c87d7f9cb3d4ccf2bb2120`.
 
-Preserve local listener defaults `127.0.0.1:8000`, `/mcp`, `/healthz`, rate allowance 120/minute with burst 30, and 10,000 ms graceful shutdown deadline. Preserve the existing supported environment variables and `--refresh-index` workflow, including a custom query-output directory. Preserve the existing safe 403 Host/Origin, 404 route, 429 rate, 503 concurrency and 413 size rejection policies, including applicable connection-close and Retry-After behavior.
+Preserve local listener defaults `127.0.0.1:8000`, `/mcp`, `/healthz`, rate allowance 120/minute with burst 30, and 10,000 ms graceful shutdown deadline.
+Preserve the existing supported environment variables and `--refresh-index` workflow, including a custom query-output directory.
+Preserve the existing safe 403 Host/Origin, 404 route, 429 rate, 503 concurrency and 413 size rejection policies, including applicable connection-close and Retry-After behavior.
 Keep application admission errors separate from native protocol errors.
 
 Representation outcomes follow the applicable HTTP/MCP contract.
@@ -81,12 +86,14 @@ Keep Node modules out of browser imports and preserve cross- package error ident
 Move the actual JSON deep-freezing implementation from the schema module into `/json-value-immutability`, document its validated acyclic JSON preconditions and use native `Object.freeze` for the flat displayed-release context.
 No arbitrary object-graph or arbitrary-schema compatibility API is added.
 
-Projection-policy data remains one authored declaration/schema. Preserve schema IDs, format versions, delivered bytes and `/ontology/projection/` URLs through the website's existing copy/collision controls.
+Projection-policy data remains one authored declaration/schema.
+Preserve schema IDs, format versions, delivered bytes and `/ontology/projection/` URLs through the website's existing copy/collision controls.
 
 The MCP package remains CLI-only.
 Its source/build/test dependencies are development dependencies used to produce the existing self-contained bundle.
 The installed tarball requires Node, without private workspace dependencies, unshipped source exports or install-time compilation.
-Retain explicit build/prepack and existing engine support. Move private MCP source/tooling consumers with their owner; root orchestration invokes actual operations rather than keeping obsolete forwarding source paths.
+Retain explicit build/prepack and existing engine support.
+Move private MCP source/tooling consumers with their owner; root orchestration invokes actual operations rather than keeping obsolete forwarding source paths.
 Retain bundle input restrictions, exact component attribution, embedded dependency inventory, full notices and provenance.
 
 ## Quality scenarios and implementation plan
@@ -123,7 +130,10 @@ HTTP parsing/admission/concurrency, the installed executable contract and shared
 No R3 consequence or data format migration is selected.
 The implementing agent observes verification and safe operational events; Max accepts outcome and any authorized host exercise.
 
-The repository's R2 `full` profile is required on the final frozen implementation; it includes the smaller profile checks, JS/Python/SDLC tests, lint/format, source ontology invariants, a direct Vite build, JSON-LD generation and MCP bundling. Run actual focused consumer checks per slice. Preserve tracked inputs during verification: the ordinary root build invokes auto-fixes. Independent verification is required; cross-product ownership warrants maintainability coverage and HTTP/bundle recovery warrants operability coverage.
+The repository's R2 `full` profile is required on the final frozen implementation; it includes the smaller profile checks, JS/Python/SDLC tests, lint/format, source ontology invariants, a direct Vite build, JSON-LD generation and MCP bundling.
+Run actual focused consumer checks per slice.
+Preserve tracked inputs during verification: the ordinary root build invokes auto-fixes.
+Independent verification is required; cross-product ownership warrants maintainability coverage and HTTP/bundle recovery warrants operability coverage.
 Scope native security assessment to actual changed trust/input/dependency boundaries when authorized; retain original evidence and gaps.
 
 Archive fixtures and workflow-text checks do not establish native target or OCI runtime acceptance.
@@ -132,13 +142,16 @@ Run affected inherited obligations against the actual artifact/environment befor
 
 ## Software-selection research and adoption restrictions
 
-Primary-source/repository comparisons are recorded in dossier SRC-009 through SRC-014 and EVD-003 through EVD-005. They compared retaining root source ownership, native workspace ownership/shared interfaces, released SDK configuration/composition and broader maintained HTTP middleware. The accepted choice uses npm workspace dependencies/scripts and Node explicit exports, with the current SDK's supported protocol handling and the residual application admission/raw-byte controls.
+Primary-source/repository comparisons are recorded in dossier SRC-009 through SRC-014 and EVD-003 through EVD-005.
+They compared retaining root source ownership, native workspace ownership/shared interfaces, released SDK configuration/composition and broader maintained HTTP middleware.
+The accepted choice uses npm workspace dependencies/scripts and Node explicit exports, with the current SDK's supported protocol handling and the residual application admission/raw-byte controls.
 
 On 2026-09-08 the official registry selected server/node/client SDK 2.0.0, released from `cc4b41617ce3601b1290d67216ea0b194a3cd9ac`.
 Its public Content-Type helper is available; configurable request-body limits documented in later source were added after that release and are unavailable through a released update.
 Hono body-limit middleware was considered but not qualified for the complete existing raw-ingress and rejection contract; no new framework, fork, shim or prerelease adoption is selected.
 
-Preserve the SDK's exact Apache-2.0/MIT transition and documentation terms rather than relying on its short registry MIT label. The installed SDK's embedded fast-uri 3.1.0 remains governed by the existing adoption assessment: no new untrusted JSON-schema ingress, elicitation, validator injection or broader URI authorization/ fetch boundary is authorized.
+Preserve the SDK's exact Apache-2.0/MIT transition and documentation terms rather than relying on its short registry MIT label.
+The installed SDK's embedded fast-uri 3.1.0 remains governed by the existing adoption assessment: no new untrusted JSON-schema ingress, elicitation, validator injection or broader URI authorization/ fetch boundary is authorized.
 Existing source continuity is not a new security verdict or upstream repair.
 Refresh current stable/applicable supported LTS and exact rights at execution, and retain accurate embedded component notices.
 
@@ -152,9 +165,14 @@ Official context: [npm workspaces](https://docs.npmjs.com/cli/v12/using-npm/work
 
 There is no remaining design interview or approved shim exception.
 Exact configuration settings are in MCP-CONFIG-01 and require Max's separate approval.
-GitHub writes, commits, pushes, baseline merge, installation/trust, live scans and deployment retain their own authority. For R2, capture this actual accepted Issue body with attributable acceptance metadata and merge the protected baseline before product implementation. Keep the baseline-only PR limited to its Issue baseline directory. A passing schema/helper or lifecycle label does not constitute acceptance.
+GitHub writes, commits, pushes, baseline merge, installation/trust, live scans and deployment retain their own authority.
+For R2, capture this actual accepted Issue body with attributable acceptance metadata and merge the protected baseline before product implementation.
+Keep the baseline-only PR limited to its Issue baseline directory.
+A passing schema/helper or lifecycle label does not constitute acceptance.
 
-Record task-owned relocation paths/consumers and the prior verified bundle identity before changing them. Preserve current query/cache formats and interruption/atomicity behavior; no backfill or reconciliation is intended. On failure, stop promotion/ installation, retain the evidence and make a targeted reversal of this task's edits or a reviewed forward fix.
+Record task-owned relocation paths/consumers and the prior verified bundle identity before changing them.
+Preserve current query/cache formats and interruption/atomicity behavior; no backfill or reconciliation is intended.
+On failure, stop promotion/ installation, retain the evidence and make a targeted reversal of this task's edits or a reviewed forward fix.
 Never discard other working-tree changes.
 A prior installed artifact requires verified identity and installation authority before restoration; recovery is not claimed to have been exercised by this baseline.
 

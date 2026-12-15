@@ -86,7 +86,7 @@
     "@axe-core/playwright": ">=4.14.1",
     "@eslint/js": ">=10.0.1",
     "@hadden-industries/json-quality": ">=1.0.2",
-    "@hadden-industries/markdown-quality": ">=4.0.0",
+    "@hadden-industries/markdown-quality": ">=4.0.1",
     "@jest/globals": ">=30.5.2",
     "@mermaid-js/mermaid-cli": ">=12.2.0",
     "@modelcontextprotocol/client": ">=2.4.0",
