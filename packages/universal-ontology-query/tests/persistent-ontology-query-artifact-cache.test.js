@@ -2424,11 +2424,19 @@ describe("persistent ontology query-artifact cache eviction", () => {
   test("recovers a stopped sweep when a container reuses the owner's PID", async () => {
     const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-restart-");
     try {
+      const staleSources = [];
       const cache = await createPersistentOntologyQueryArtifactCache({
         ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
         ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
         maximumPersistentQueryArtifactCacheByteSize: 1,
         leaseAcquisitionTimeoutMilliseconds: 0,
+        fileSystem: {
+          ...nodeFileSystem,
+          async rename(from, to) {
+            if (to.includes(".stale-")) staleSources.push(from);
+            return nodeFileSystem.rename(from, to);
+          },
+        },
       });
       const index = await createArtifactFixture("old index");
       await cache.installVerifiedArtifact(index);
@@ -2438,8 +2446,8 @@ describe("persistent ontology query-artifact cache eviction", () => {
         "artifacts",
         "eviction.lease",
       );
-      const owner = join(lease, "owner.json");
       const token = "previous-incarnation";
+      const owner = join(lease, token, "owner.json");
       await nodeFileSystem.mkdir(lease, { mode: 0o700 });
       await nodeFileSystem.mkdir(join(lease, token), { mode: 0o700 });
       await nodeFileSystem.writeFile(
@@ -2462,6 +2470,9 @@ describe("persistent ontology query-artifact cache eviction", () => {
         operation: () => cache.readVerifiedArtifact(index),
       });
       await cache.prune({});
+      // Only a token-specific source can guarantee that a delayed rename
+      // cannot detach an intervening replacement at the shared path.
+      expect(staleSources).toEqual([join(lease, token)]);
       expect(await cache.readVerifiedArtifact(index)).toBeNull();
     } finally {
       await nodeFileSystem.rm(parent, { recursive: true, force: true });
@@ -2532,12 +2543,15 @@ describe("persistent ontology query-artifact cache eviction", () => {
         "artifacts",
         "eviction.lease",
       );
-      const owner = join(sweep, "owner.json");
+      const owner = join(sweep, "old", "owner.json");
       let replaced = false;
       async function replaceLease() {
         await nodeFileSystem.rename(sweep, `${sweep}.release-old`);
         await nodeFileSystem.mkdir(sweep, { mode: 0o700 });
-        await nodeFileSystem.writeFile(owner, "{}", { mode: 0o600 });
+        await nodeFileSystem.mkdir(join(sweep, "new"), { mode: 0o700 });
+        await nodeFileSystem.writeFile(join(sweep, "new", "owner.json"), "{}", {
+          mode: 0o600,
+        });
         replaced = true;
       }
       const cache = await createPersistentOntologyQueryArtifactCache({
@@ -2556,6 +2570,7 @@ describe("persistent ontology query-artifact cache eviction", () => {
         },
       });
       await nodeFileSystem.mkdir(sweep, { mode: 0o700 });
+      await nodeFileSystem.mkdir(join(sweep, "old"), { mode: 0o700 });
       await nodeFileSystem.writeFile(owner, "{}", { mode: 0o600 });
       const artifact = await createArtifactFixture("population result");
       await cache.withArtifactPopulationLease({
