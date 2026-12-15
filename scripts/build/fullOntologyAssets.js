@@ -3,7 +3,6 @@ import { lstatSync } from "node:fs";
 import {
   mkdir,
   readFile,
-  writeFile,
   rename,
   rm,
   mkdtemp,
@@ -841,16 +840,36 @@ export async function completeFullOntologyBuild(state, receipt) {
   await assertBuildInputs(ctx, receipt);
   await assertOutputs(ctx, receipt);
   const temporary = `${receiptPath}.pending`;
-  let ownedTemporary = false;
+  const content = `${JSON.stringify(receipt, null, 2)}\n`;
+  // The exclusive create establishes ownership even if writing the receipt
+  // later runs out of space. A collision must leave existing evidence alone.
+  const handle = await open(temporary, "wx");
+  const failures = [];
   try {
-    await writeFile(temporary, `${JSON.stringify(receipt, null, 2)}\n`, {
-      flag: "wx",
-    });
-    ownedTemporary = true;
-    await rename(temporary, receiptPath);
-  } finally {
-    if (ownedTemporary) await rm(temporary, { force: true });
+    await handle.writeFile(content);
+  } catch (error) {
+    failures.push(error);
   }
+  try {
+    await handle.close();
+    if (!failures.length) {
+      await rename(temporary, receiptPath);
+      return;
+    }
+  } catch (error) {
+    failures.push(error);
+  }
+  try {
+    await rm(temporary, { force: true });
+  } catch (error) {
+    failures.push(error);
+  }
+  if (failures.length === 1) throw failures[0];
+  throw new AggregateError(
+    failures,
+    "Full ontology receipt publication and cleanup failed.",
+    { cause: failures[0] },
+  );
 }
 
 /** Check destination components before either writer can follow a linked output path. */

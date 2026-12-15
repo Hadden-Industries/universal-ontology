@@ -7,6 +7,16 @@ let fault = "none";
 let installationError;
 let legacyInventoryClosed = false;
 let nativeAlias;
+const pendingReceipt = "full-ontology-build.json.pending";
+
+/** Leave real bytes on disk before simulating a device failure at either Node write boundary. */
+async function writePartialReceipt(handle) {
+  await handle.writeFile('{"schemaVersion":');
+  throw Object.assign(new Error("fixture partial receipt write"), {
+    code: "ENOSPC",
+  });
+}
+
 jest.unstable_mockModule("node:fs/promises", () => ({
   ...nativeFileSystem,
   async lstat(path, options) {
@@ -67,8 +77,24 @@ jest.unstable_mockModule("node:fs/promises", () => ({
       });
     return nativeFileSystem.readFile(path, ...options);
   },
+  async writeFile(path, bytes, options) {
+    if (fault !== "partial-receipt" || !path.endsWith(pendingReceipt))
+      return nativeFileSystem.writeFile(path, bytes, options);
+    const handle = await nativeFileSystem.open(path, options.flag);
+    try {
+      await writePartialReceipt(handle);
+    } finally {
+      await handle.close();
+    }
+  },
   async open(path, ...options) {
     const handle = await nativeFileSystem.open(path, ...options);
+    if (fault === "partial-receipt" && path.endsWith(pendingReceipt)) {
+      return {
+        writeFile: () => writePartialReceipt(handle),
+        close: () => handle.close(),
+      };
+    }
     if (fault !== "partial-token" || !path.endsWith(".active")) return handle;
     return {
       get fd() {
@@ -109,6 +135,35 @@ beforeEach(async () => {
 afterEach(async () => {
   fault = "none";
   await nativeFileSystem.rm(root, { recursive: true, force: true });
+});
+
+test("a partial receipt write leaves no seal or owned pending file and permits a verified retry", async () => {
+  const { createFullVersions } =
+    await import("../../scripts/createFullVersions.js");
+  const { verifyFullOntologyBuild } =
+    await import("../../scripts/build/fullOntologyAssets.js");
+  const options = {
+    repositoryDirectory: root,
+    outputDirectory: join(root, "dist"),
+  };
+  await nativeFileSystem.mkdir(join(root, "src"));
+  const receipt = join(
+    root,
+    ".sdlc/runtime/policy-reports/full-ontology-build.json",
+  );
+  fault = "partial-receipt";
+  await expect(createFullVersions(options)).rejects.toMatchObject({
+    code: "ENOSPC",
+    message: "fixture partial receipt write",
+  });
+  for (const path of [receipt, `${receipt}.pending`]) {
+    await expect(nativeFileSystem.lstat(path)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  }
+  fault = "none";
+  const sealed = await createFullVersions(options);
+  await expect(verifyFullOntologyBuild(options)).resolves.toEqual(sealed);
 });
 
 test("failed record installation releases the verified owned token and permits retry", async () => {
