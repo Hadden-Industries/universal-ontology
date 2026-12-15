@@ -1575,16 +1575,23 @@ export async function createPersistentOntologyQueryArtifactCache({
           generation,
           path: entryPath,
           stats,
-          // A writer retains its temporary hard link while settling eviction
-          // claims. Protect those references, but do not grant recovery credit
-          // or retire the writer's reservation until it releases that link.
-          provisional: stats.nlink > 1,
         });
       }
     } catch (error) {
       throw createInitializationError("UNSAFE_CACHE_DIRECTORY", error);
     }
 
+    // Older writers could replay one successful link under another generation
+    // number. Only links beyond those completed names indicate a reservation.
+    const aliasCounts = new Map();
+    const identity = ({ stats }) => `${stats.dev}:${stats.ino}`;
+    for (const entry of generations) {
+      const key = identity(entry);
+      aliasCounts.set(key, (aliasCounts.get(key) ?? 0) + 1);
+    }
+    for (const entry of generations) {
+      entry.provisional = entry.stats.nlink > aliasCounts.get(identity(entry));
+    }
     generations.sort((left, right) => right.generation - left.generation);
     return { generations, complete };
   }
@@ -1742,14 +1749,16 @@ export async function createPersistentOntologyQueryArtifactCache({
       }
       if (generation.provisional) continue;
       const current = generation.path === committedGenerationPath;
-      const valid = current
-        ? haveSameFileIdentity(linkedFileStats, generation.stats)
-        : await readChannelStateGeneration({
-            generationPath: generation.path,
-            ontologyQueryArtifactChannelName,
-            validateReferencedArtifacts: true,
-            signal,
-          });
+      // Publication and retention are separate observations. A referenced
+      // object can disappear between validation and dropping the staging name.
+      const valid =
+        (!current || haveSameFileIdentity(linkedFileStats, generation.stats)) &&
+        (await readChannelStateGeneration({
+          generationPath: generation.path,
+          ontologyQueryArtifactChannelName,
+          validateReferencedArtifacts: true,
+          signal,
+        }));
 
       if (valid) {
         retainedGenerationPaths.add(generation.path);
@@ -1759,6 +1768,7 @@ export async function createPersistentOntologyQueryArtifactCache({
     }
 
     if (!retainedGenerationPaths.has(committedGenerationPath)) {
+      await unlinkObservedGeneration(committedGenerationPath, linkedFileStats);
       throw new Error(
         "The accepted channel generation changed before retention.",
       );
@@ -1802,7 +1812,7 @@ export async function createPersistentOntologyQueryArtifactCache({
     return withLease({
       leaseDirectoryPath: channelLeasePath(ontologyQueryArtifactChannelName),
       signal,
-      async operation() {
+      async operation(ownerToken) {
         await waitForPriorEvictions(references, signal);
         // Revalidate after waiting for the lease so eviction or a corrupting
         // failure cannot create a newly published incomplete state.
@@ -1886,6 +1896,12 @@ export async function createPersistentOntologyQueryArtifactCache({
               throw new Error(
                 "The new channel generation could not be verified after installation.",
               );
+            const lease = await readLeaseObservation(
+              channelLeasePath(ontologyQueryArtifactChannelName),
+            );
+            if (lease?.owner?.ownerToken !== ownerToken) {
+              throw new Error("Channel ownership changed before publication.");
+            }
           } catch (error) {
             await unlinkObservedGeneration(
               committedGenerationPath,
@@ -2304,6 +2320,7 @@ export async function createPersistentOntologyQueryArtifactCache({
   async function evictUnchangedArtifact(artifact, claims, signal) {
     signal?.throwIfAborted();
     let retentionUnknown = false;
+    const retired = join(claims, `${artifact.expectedSha256}.json`);
     try {
       const currentStats = await fileSystem.lstat(artifact.path);
       verifyManagedStats({
@@ -2322,26 +2339,10 @@ export async function createPersistentOntologyQueryArtifactCache({
 
       // Move into this owner's directory before deleting. If recovery has
       // detached it, even a stalled move can no longer remove the canonical file.
-      const retired = join(claims, `${artifact.expectedSha256}.json`);
       // A remote filesystem may complete the move but lose its acknowledgment.
       // Only a confirmed restore can justify continuing with the old byte count.
       retentionUnknown = true;
-      try {
-        await fileSystem.rename(artifact.path, retired);
-      } catch (error) {
-        if (
-          isMissingPathError(error) &&
-          !(await readStatsIfPresent(fileSystem, artifact.path)) &&
-          !(await readStatsIfPresent(fileSystem, retired)) &&
-          (await readStatsIfPresent(
-            fileSystem,
-            join(claims, LEASE_OWNER_FILE_NAME),
-          ))
-        ) {
-          return artifact.stats.size;
-        }
-        throw error;
-      }
+      await fileSystem.rename(artifact.path, retired);
       try {
         await fileSystem.unlink(retired);
       } catch (error) {
@@ -2354,7 +2355,18 @@ export async function createPersistentOntologyQueryArtifactCache({
       }
       return artifact.stats.size;
     } catch (error) {
-      if (!retentionUnknown && isMissingPathError(error)) {
+      // Reconcile disappearance at either move or unlink. An absent destination
+      // alone can also mean that recovery detached this sweep's directory.
+      if (
+        isMissingPathError(error) &&
+        (!retentionUnknown ||
+          (!(await readStatsIfPresent(fileSystem, artifact.path)) &&
+            !(await readStatsIfPresent(fileSystem, retired)) &&
+            (await readStatsIfPresent(
+              fileSystem,
+              join(claims, LEASE_OWNER_FILE_NAME),
+            ))))
+      ) {
         return artifact.stats.size;
       }
 

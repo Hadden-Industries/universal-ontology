@@ -1846,6 +1846,137 @@ describe("persistent ontology query-artifact cache leases and channel state", ()
     }
   });
 
+  test("reads completed replay aliases left by an earlier installer on restart", async () => {
+    const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-alias-");
+    try {
+      const options = {
+        ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+        ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+      };
+      const writer = await createPersistentOntologyQueryArtifactCache(options);
+      const { state } = await createInstalledStateFixture(writer);
+      const directory = join(
+        getRepositoryRootPath(cacheRoot),
+        "channels",
+        "stable",
+      );
+      const first = join(directory, "state-0000000000000001.json");
+      const second = join(directory, "state-0000000000000002.json");
+      await nodeFileSystem.writeFile(
+        first,
+        serializeCanonicalOntologyQueryChannelLastKnownGoodState(state),
+        { mode: 0o600 },
+      );
+      await nodeFileSystem.link(first, second);
+      const cache = await createPersistentOntologyQueryArtifactCache(options);
+      expect(
+        await cache.readLastKnownGoodChannelState({
+          ontologyQueryArtifactChannelName: "stable",
+        }),
+      ).toEqual(state);
+    } finally {
+      await nodeFileSystem.rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  test("a catalog lost at publication does not retire the earlier fallback", async () => {
+    const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-credit-");
+    try {
+      const options = {
+        ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+        ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+      };
+      const peer = await createPersistentOntologyQueryArtifactCache(options);
+      const { state } = await createInstalledStateFixture(peer);
+      await peer.installLastKnownGoodChannelState({ state });
+      await peer.installLastKnownGoodChannelState({ state });
+      const latest = await createArtifactFixture("new catalog");
+      await peer.installVerifiedArtifact(latest);
+      let interrupted = false;
+      const cache = await createPersistentOntologyQueryArtifactCache({
+        ...options,
+        fileSystem: {
+          ...nodeFileSystem,
+          async unlink(path) {
+            if (basename(path).startsWith("channel-state-")) {
+              await nodeFileSystem.unlink(
+                getArtifactPath(cacheRoot, latest.expectedSha256),
+              );
+              interrupted = true;
+            }
+            return nodeFileSystem.unlink(path);
+          },
+        },
+      });
+      await expect(
+        cache.installLastKnownGoodChannelState({
+          state: {
+            ...state,
+            ontologyQueryCatalogReference: {
+              relativePath: `catalogs/${latest.expectedSha256}.json`,
+              sha256: latest.expectedSha256,
+              byteLength: latest.expectedByteLength,
+            },
+          },
+        }),
+      ).rejects.toThrow();
+      expect(interrupted).toBe(true);
+      const directory = join(
+        getRepositoryRootPath(cacheRoot),
+        "channels",
+        "stable",
+      );
+      expect((await nodeFileSystem.readdir(directory)).sort()).toEqual([
+        "state-0000000000000001.json",
+        "state-0000000000000002.json",
+      ]);
+    } finally {
+      await nodeFileSystem.rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  test("a delayed link into a reused generation number does not leave a rejected state", async () => {
+    const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-reused-");
+    try {
+      const options = {
+        ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+        ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+      };
+      const peer = await createPersistentOntologyQueryArtifactCache(options);
+      const { state } = await createInstalledStateFixture(peer);
+      const root = getRepositoryRootPath(cacheRoot);
+      let delayed = false;
+      const cache = await createPersistentOntologyQueryArtifactCache({
+        ...options,
+        fileSystem: {
+          ...nodeFileSystem,
+          async link(from, to) {
+            if (basename(to) === "state-0000000000000001.json") {
+              await nodeFileSystem.utimes(
+                join(root, "locks", "channels", "stable.lease", "owner.json"),
+                1,
+                1,
+              );
+              for (let i = 0; i < 3; i += 1)
+                await peer.installLastKnownGoodChannelState({ state });
+              delayed = true;
+            }
+            return nodeFileSystem.link(from, to);
+          },
+        },
+      });
+      await expect(
+        cache.installLastKnownGoodChannelState({ state }),
+      ).rejects.toThrow();
+      expect(delayed).toBe(true);
+      expect(
+        (await nodeFileSystem.readdir(join(root, "channels", "stable"))).sort(),
+      ).toEqual(["state-0000000000000002.json", "state-0000000000000003.json"]);
+    } finally {
+      await nodeFileSystem.rm(parent, { recursive: true, force: true });
+    }
+  });
+
   test("recognizes a completed channel link reported as a collision", async () => {
     const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-replay-");
     try {
@@ -3561,48 +3692,58 @@ describe("persistent ontology query-artifact cache eviction", () => {
     }
   });
 
-  test("continues eviction after a confirmed disappearance immediately before the move", async () => {
-    const { parent, cacheRoot } =
-      await createTemporaryCacheRoot("uo-before-move-");
-    try {
-      const [old, middle, newest] = await Promise.all(
-        ["a", "b", "c"].map((letter) =>
-          createArtifactFixture(letter.repeat(10)),
-        ),
-      );
-      const target = getArtifactPath(cacheRoot, old.expectedSha256);
-      let gone = false;
-      const cache = await createPersistentOntologyQueryArtifactCache({
-        ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
-        ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
-        maximumPersistentQueryArtifactCacheByteSize: 10,
-        fileSystem: {
-          ...nodeFileSystem,
-          async rename(from, to) {
-            if (from === target) {
-              await nodeFileSystem.unlink(target);
-              gone = true;
-            }
-            return nodeFileSystem.rename(from, to);
-          },
-        },
-      });
-      for (const [i, artifact] of [old, middle, newest].entries()) {
-        await cache.installVerifiedArtifact(artifact);
-        await nodeFileSystem.utimes(
-          getArtifactPath(cacheRoot, artifact.expectedSha256),
-          i + 1,
-          i + 1,
+  test.each(["move", "unlink"])(
+    "continues eviction after a confirmed disappearance during %s",
+    async (step) => {
+      const { parent, cacheRoot } =
+        await createTemporaryCacheRoot("uo-before-move-");
+      try {
+        const [old, middle, newest] = await Promise.all(
+          ["a", "b", "c"].map((letter) =>
+            createArtifactFixture(letter.repeat(10)),
+          ),
         );
+        const target = getArtifactPath(cacheRoot, old.expectedSha256);
+        let gone = false;
+        const cache = await createPersistentOntologyQueryArtifactCache({
+          ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+          ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+          maximumPersistentQueryArtifactCacheByteSize: 10,
+          fileSystem: {
+            ...nodeFileSystem,
+            async rename(from, to) {
+              if (step === "move" && from === target) {
+                await nodeFileSystem.unlink(target);
+                gone = true;
+              }
+              return nodeFileSystem.rename(from, to);
+            },
+            async unlink(path) {
+              if (step === "unlink" && basename(path) === basename(target)) {
+                await nodeFileSystem.unlink(path);
+                gone = true;
+              }
+              return nodeFileSystem.unlink(path);
+            },
+          },
+        });
+        for (const [i, artifact] of [old, middle, newest].entries()) {
+          await cache.installVerifiedArtifact(artifact);
+          await nodeFileSystem.utimes(
+            getArtifactPath(cacheRoot, artifact.expectedSha256),
+            i + 1,
+            i + 1,
+          );
+        }
+        await cache.prune({});
+        expect(gone).toBe(true);
+        expect(await cache.readVerifiedArtifact(middle)).toBeNull();
+        expect(await cache.readVerifiedArtifact(newest)).toEqual(newest.bytes);
+      } finally {
+        await nodeFileSystem.rm(parent, { recursive: true, force: true });
       }
-      await cache.prune({});
-      expect(gone).toBe(true);
-      expect(await cache.readVerifiedArtifact(middle)).toBeNull();
-      expect(await cache.readVerifiedArtifact(newest)).toEqual(newest.bytes);
-    } finally {
-      await nodeFileSystem.rm(parent, { recursive: true, force: true });
-    }
-  });
+    },
+  );
 
   test("stops eviction when a move completes but its acknowledgment is lost", async () => {
     const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-ack-");
