@@ -325,11 +325,11 @@ export async function runUniversalOntologyMcpStdioServer({
     const closeOperation = Promise.resolve().then(async () => {
       await Promise.all([
         Promise.resolve().then(() => stdioServerHandle.close()),
-        // The SDK reports acquisition failure. Only an acquired workspace
-        // has a close operation whose failure belongs to shutdown.
+        // The SDK reports acquisition failure. A failed document open can
+        // still own an urgent worker whose termination belongs to shutdown.
         ontologyQueryPromise?.then(
           (query) => query.close?.(),
-          () => undefined,
+          () => startupWorkerTermination,
         ),
       ]);
     });
@@ -344,7 +344,14 @@ export async function runUniversalOntologyMcpStdioServer({
         () => resolve({ closeOutcome: "deadline_exceeded" }),
         GRACEFUL_SHUTDOWN_DEADLINE_MILLISECONDS,
       );
-      shutdownDeadlineHandle?.unref?.();
+      // Urgent document workers are unreferenced. Keep this bounded shutdown
+      // deadline alive through EOF even when their open has yet to reject.
+      if (
+        configuration.ontologyQueryArtifactSource.kind !==
+          "ontology_document" ||
+        !ontologyQueryPromise
+      )
+        shutdownDeadlineHandle?.unref?.();
     });
 
     shutdownPromise = Promise.race([
