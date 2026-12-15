@@ -1574,6 +1574,7 @@ export async function createPersistentOntologyQueryArtifactCache({
         generations.push({
           generation,
           path: entryPath,
+          stats,
           // A writer retains its temporary hard link while settling eviction
           // claims. Protect those references, but do not grant recovery credit
           // or retire the writer's reservation until it releases that link.
@@ -1712,15 +1713,15 @@ export async function createPersistentOntologyQueryArtifactCache({
     }
   }
 
-  /** Remove only our rejected hard link, so a later refetch cannot reactivate it. */
-  async function discardRejectedGeneration(path, linkedFileStats) {
+  /** Remove only the observed generation, leaving any later occupant in place. */
+  async function unlinkObservedGeneration(path, linkedFileStats) {
     const current = await readStatsIfPresent(fileSystem, path);
     if (current && haveSameFileIdentity(current, linkedFileStats)) {
       await unlinkIfPresent(fileSystem, path);
     }
   }
 
-  /** Validate the committed generation before removing any older recovery point. */
+  /** Count only accepted generations. Two newer recovery points supersede abandoned reservations. */
   async function pruneChannelStateGenerations({
     ontologyQueryArtifactChannelName,
     committedGenerationPath,
@@ -1731,44 +1732,41 @@ export async function createPersistentOntologyQueryArtifactCache({
       ontologyQueryArtifactChannelName,
     );
     const retainedGenerationPaths = new Set();
+    const superseded = [];
 
     for (const generation of generations) {
       signal?.throwIfAborted();
+      if (retainedGenerationPaths.size === 2) {
+        superseded.push(generation);
+        continue;
+      }
       if (generation.provisional) continue;
-      const state = await readChannelStateGeneration({
-        generationPath: generation.path,
-        ontologyQueryArtifactChannelName,
-        validateReferencedArtifacts: true,
-        signal,
-      });
+      const current = generation.path === committedGenerationPath;
+      const valid = current
+        ? haveSameFileIdentity(linkedFileStats, generation.stats)
+        : await readChannelStateGeneration({
+            generationPath: generation.path,
+            ontologyQueryArtifactChannelName,
+            validateReferencedArtifacts: true,
+            signal,
+          });
 
-      if (state && retainedGenerationPaths.size < 2) {
+      if (valid) {
         retainedGenerationPaths.add(generation.path);
+      } else {
+        superseded.push(generation);
       }
     }
 
     if (!retainedGenerationPaths.has(committedGenerationPath)) {
-      await discardRejectedGeneration(committedGenerationPath, linkedFileStats);
       throw new Error(
-        "The new channel generation could not be verified after installation.",
+        "The accepted channel generation changed before retention.",
       );
     }
 
-    for (const generation of generations) {
+    for (const generation of superseded) {
       signal?.throwIfAborted();
-
-      if (
-        !generation.provisional &&
-        !retainedGenerationPaths.has(generation.path)
-      ) {
-        try {
-          await fileSystem.unlink(generation.path);
-        } catch (error) {
-          if (!isMissingPathError(error)) {
-            throw error;
-          }
-        }
-      }
+      await unlinkObservedGeneration(generation.path, generation.stats);
     }
   }
 
@@ -1854,9 +1852,16 @@ export async function createPersistentOntologyQueryArtifactCache({
               committedGenerationPath = generationPath;
               break;
             } catch (error) {
-              if (error?.code !== "EEXIST") {
-                throw error;
+              // A replayed link can report a collision with its own successful first attempt.
+              const existing = await readStatsIfPresent(
+                fileSystem,
+                generationPath,
+              );
+              if (existing && haveSameFileIdentity(existing, linkedFileStats)) {
+                committedGenerationPath = generationPath;
+                break;
               }
+              if (error?.code !== "EEXIST") throw error;
             }
           }
 
@@ -1869,8 +1874,20 @@ export async function createPersistentOntologyQueryArtifactCache({
           // visible, the generation protects its references against later scans.
           try {
             await waitForPriorEvictions(references, signal);
+            // Removing the temporary name publishes the verified generation.
+            // Keep both links until the last rejecting check has completed.
+            const verified = await readChannelStateGeneration({
+              generationPath: committedGenerationPath,
+              ontologyQueryArtifactChannelName,
+              validateReferencedArtifacts: true,
+              signal,
+            });
+            if (!verified)
+              throw new Error(
+                "The new channel generation could not be verified after installation.",
+              );
           } catch (error) {
-            await discardRejectedGeneration(
+            await unlinkObservedGeneration(
               committedGenerationPath,
               linkedFileStats,
             );
@@ -1880,6 +1897,17 @@ export async function createPersistentOntologyQueryArtifactCache({
           operationError = error;
         }
 
+        if (operationError && linkedFileStats) {
+          // A failed rollback or an unobservable link result must not make
+          // unverified bytes eligible by dropping the remaining staging name.
+          const staged = await readStatsIfPresent(fileSystem, temporaryPath);
+          if (
+            staged &&
+            (staged.nlink > 1 || !haveSameFileIdentity(staged, linkedFileStats))
+          ) {
+            throw operationError;
+          }
+        }
         try {
           await removeInvocationTemporaryFile(fileSystem, temporaryPath);
         } catch (error) {
@@ -2298,7 +2326,22 @@ export async function createPersistentOntologyQueryArtifactCache({
       // A remote filesystem may complete the move but lose its acknowledgment.
       // Only a confirmed restore can justify continuing with the old byte count.
       retentionUnknown = true;
-      await fileSystem.rename(artifact.path, retired);
+      try {
+        await fileSystem.rename(artifact.path, retired);
+      } catch (error) {
+        if (
+          isMissingPathError(error) &&
+          !(await readStatsIfPresent(fileSystem, artifact.path)) &&
+          !(await readStatsIfPresent(fileSystem, retired)) &&
+          (await readStatsIfPresent(
+            fileSystem,
+            join(claims, LEASE_OWNER_FILE_NAME),
+          ))
+        ) {
+          return artifact.stats.size;
+        }
+        throw error;
+      }
       try {
         await fileSystem.unlink(retired);
       } catch (error) {
