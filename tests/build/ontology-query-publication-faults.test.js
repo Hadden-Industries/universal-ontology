@@ -77,8 +77,18 @@ jest.unstable_mockModule("node:fs/promises", () => ({
       });
     return nativeFileSystem.readFile(path, ...options);
   },
+  async rm(path, options) {
+    if (
+      fault === "partial-receipt-and-cleanup" &&
+      path.endsWith(pendingReceipt)
+    )
+      throw Object.assign(new Error("fixture pending cleanup denied"), {
+        code: "EACCES",
+      });
+    return nativeFileSystem.rm(path, options);
+  },
   async writeFile(path, bytes, options) {
-    if (fault !== "partial-receipt" || !path.endsWith(pendingReceipt))
+    if (!fault.startsWith("partial-receipt") || !path.endsWith(pendingReceipt))
       return nativeFileSystem.writeFile(path, bytes, options);
     const handle = await nativeFileSystem.open(path, options.flag);
     try {
@@ -89,7 +99,7 @@ jest.unstable_mockModule("node:fs/promises", () => ({
   },
   async open(path, ...options) {
     const handle = await nativeFileSystem.open(path, ...options);
-    if (fault === "partial-receipt" && path.endsWith(pendingReceipt)) {
+    if (fault.startsWith("partial-receipt") && path.endsWith(pendingReceipt)) {
       return {
         writeFile: () => writePartialReceipt(handle),
         close: () => handle.close(),
@@ -164,6 +174,34 @@ test("a partial receipt write leaves no seal or owned pending file and permits a
   fault = "none";
   const sealed = await createFullVersions(options);
   await expect(verifyFullOntologyBuild(options)).resolves.toEqual(sealed);
+});
+
+test("the standalone receipt error reports both the write and the failed cleanup", async () => {
+  const { createFullVersions } =
+    await import("../../scripts/createFullVersions.js");
+  await nativeFileSystem.mkdir(join(root, "src"));
+  fault = "partial-receipt-and-cleanup";
+  await expect(
+    createFullVersions({
+      repositoryDirectory: root,
+      outputDirectory: join(root, "dist"),
+    }),
+  ).rejects.toMatchObject({
+    message: expect.stringMatching(
+      /fixture partial receipt write.*fixture pending cleanup denied/u,
+    ),
+    cause: expect.objectContaining({ code: "ENOSPC" }),
+    errors: [
+      expect.objectContaining({ code: "ENOSPC" }),
+      expect.objectContaining({ code: "EACCES" }),
+    ],
+  });
+  expect(
+    await nativeFileSystem.readFile(
+      join(root, ".sdlc/runtime/policy-reports", pendingReceipt),
+      "utf8",
+    ),
+  ).toBe('{"schemaVersion":');
 });
 
 test("failed record installation releases the verified owned token and permits retry", async () => {

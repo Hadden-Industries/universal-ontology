@@ -865,9 +865,11 @@ export async function completeFullOntologyBuild(state, receipt) {
     failures.push(error);
   }
   if (failures.length === 1) throw failures[0];
+  // The standalone generator prints only the top-level message.
+  const details = failures.map((error) => error.message).join(". ");
   throw new AggregateError(
     failures,
-    "Full ontology receipt publication and cleanup failed.",
+    `Full ontology receipt publication and cleanup failed. ${details}`,
     { cause: failures[0] },
   );
 }
