@@ -1590,7 +1590,28 @@ export async function createPersistentOntologyQueryArtifactCache({
       aliasCounts.set(key, (aliasCounts.get(key) ?? 0) + 1);
     }
     for (const entry of generations) {
-      entry.provisional = entry.stats.nlink > aliasCounts.get(identity(entry));
+      const aliases = aliasCounts.get(identity(entry));
+      if (!complete && entry.stats.nlink > aliases) {
+        // A missing replay alias can lower the surviving file's link count
+        // after we observed it. Refresh only ambiguous survivors.
+        try {
+          const current = await readStatsIfPresent(fileSystem, entry.path);
+          if (!current || !haveSameFileIdentity(entry.stats, current)) {
+            entry.provisional = true;
+            continue;
+          }
+          verifyManagedStats({
+            stats: current,
+            expectedType: "file",
+            platform,
+            effectiveUserId,
+          });
+          entry.stats = current;
+        } catch (error) {
+          throw createInitializationError("UNSAFE_CACHE_DIRECTORY", error);
+        }
+      }
+      entry.provisional = entry.stats.nlink > aliases;
     }
     generations.sort((left, right) => right.generation - left.generation);
     return { generations, complete };
@@ -1599,6 +1620,7 @@ export async function createPersistentOntologyQueryArtifactCache({
   /** Missing (undefined) signals a stale listing. Invalid retained bytes (null) confer no protection. */
   async function readChannelStateGeneration({
     generationPath,
+    expectedStats,
     ontologyQueryArtifactChannelName,
     validateReferencedArtifacts,
     signal,
@@ -1625,6 +1647,9 @@ export async function createPersistentOntologyQueryArtifactCache({
     let state;
 
     try {
+      // Generation numbers can be reused after retirement. Eligibility belongs
+      // to the observed file, not to the next occupant of its pathname.
+      if (!haveSameFileIdentity(openedStats, expectedStats)) return undefined;
       if (
         openedStats.size < 1 ||
         openedStats.size >
@@ -1687,6 +1712,7 @@ export async function createPersistentOntologyQueryArtifactCache({
       if (generation.provisional) continue;
       const state = await readChannelStateGeneration({
         generationPath: generation.path,
+        expectedStats: generation.stats,
         ontologyQueryArtifactChannelName,
         validateReferencedArtifacts: true,
         signal,
@@ -1733,6 +1759,7 @@ export async function createPersistentOntologyQueryArtifactCache({
     ontologyQueryArtifactChannelName,
     committedGenerationPath,
     linkedFileStats,
+    ownerToken,
     signal,
   }) {
     const { generations } = await listChannelStateGenerations(
@@ -1755,6 +1782,7 @@ export async function createPersistentOntologyQueryArtifactCache({
         (!current || haveSameFileIdentity(linkedFileStats, generation.stats)) &&
         (await readChannelStateGeneration({
           generationPath: generation.path,
+          expectedStats: generation.stats,
           ontologyQueryArtifactChannelName,
           validateReferencedArtifacts: true,
           signal,
@@ -1767,6 +1795,7 @@ export async function createPersistentOntologyQueryArtifactCache({
       }
     }
 
+    await assertChannelOwnership(ontologyQueryArtifactChannelName, ownerToken);
     if (!retainedGenerationPaths.has(committedGenerationPath)) {
       await unlinkObservedGeneration(committedGenerationPath, linkedFileStats);
       throw new Error(
@@ -1776,12 +1805,22 @@ export async function createPersistentOntologyQueryArtifactCache({
 
     for (const generation of superseded) {
       signal?.throwIfAborted();
+      await assertChannelOwnership(
+        ontologyQueryArtifactChannelName,
+        ownerToken,
+      );
       await unlinkObservedGeneration(generation.path, generation.stats);
     }
   }
 
   function channelLeasePath(name) {
     return join(channelLeaseParentDirectoryPath, `${name}.lease`);
+  }
+
+  async function assertChannelOwnership(name, ownerToken) {
+    const lease = await readLeaseObservation(channelLeasePath(name));
+    if (lease?.owner?.ownerToken !== ownerToken)
+      throw new Error("Channel ownership changed during publication.");
   }
 
   async function installLastKnownGoodChannelState({ state, signal }) {
@@ -1813,6 +1852,20 @@ export async function createPersistentOntologyQueryArtifactCache({
       leaseDirectoryPath: channelLeasePath(ontologyQueryArtifactChannelName),
       signal,
       async operation(ownerToken) {
+        const admissionDirectory = join(
+          channelLeasePath(ontologyQueryArtifactChannelName),
+          `publishing-${ownerToken}`,
+        );
+        await ensureManagedDirectory({
+          path: admissionDirectory,
+          fileSystem,
+          platform,
+          effectiveUserId,
+        });
+        await assertChannelOwnership(
+          ontologyQueryArtifactChannelName,
+          ownerToken,
+        );
         await waitForPriorEvictions(references, signal);
         // Revalidate after waiting for the lease so eviction or a corrupting
         // failure cannot create a newly published incomplete state.
@@ -1822,6 +1875,10 @@ export async function createPersistentOntologyQueryArtifactCache({
           `channel-state-${ontologyQueryArtifactChannelName}-${requireRandomIdentifier(randomIdentifier)}.json`,
         );
         assertContainedPath(repositoryRootPath, temporaryPath);
+        const admittedPath = join(
+          admissionDirectory,
+          `channel-state-${ontologyQueryArtifactChannelName}.json`,
+        );
         let operationError;
         let committedGenerationPath;
         let linkedFileStats;
@@ -1884,10 +1941,11 @@ export async function createPersistentOntologyQueryArtifactCache({
           // visible, the generation protects its references against later scans.
           try {
             await waitForPriorEvictions(references, signal);
-            // Removing the temporary name publishes the verified generation.
-            // Keep both links until the last rejecting check has completed.
+            // Both names remain until validation completes. The move into this
+            // lease's private directory fails if a successor has taken ownership.
             const verified = await readChannelStateGeneration({
               generationPath: committedGenerationPath,
+              expectedStats: linkedFileStats,
               ontologyQueryArtifactChannelName,
               validateReferencedArtifacts: true,
               signal,
@@ -1896,11 +1954,20 @@ export async function createPersistentOntologyQueryArtifactCache({
               throw new Error(
                 "The new channel generation could not be verified after installation.",
               );
-            const lease = await readLeaseObservation(
-              channelLeasePath(ontologyQueryArtifactChannelName),
+            await assertChannelOwnership(
+              ontologyQueryArtifactChannelName,
+              ownerToken,
             );
-            if (lease?.owner?.ownerToken !== ownerToken) {
-              throw new Error("Channel ownership changed before publication.");
+            signal?.throwIfAborted();
+            try {
+              await fileSystem.rename(temporaryPath, admittedPath);
+            } catch (error) {
+              const accepted = await readStatsIfPresent(
+                fileSystem,
+                admittedPath,
+              );
+              if (!accepted || !haveSameFileIdentity(accepted, linkedFileStats))
+                throw error;
             }
           } catch (error) {
             await unlinkObservedGeneration(
@@ -1925,7 +1992,10 @@ export async function createPersistentOntologyQueryArtifactCache({
           }
         }
         try {
-          await removeInvocationTemporaryFile(fileSystem, temporaryPath);
+          await removeInvocationTemporaryFile(
+            fileSystem,
+            operationError ? temporaryPath : admittedPath,
+          );
         } catch (error) {
           operationError ??= error;
         }
@@ -1938,6 +2008,7 @@ export async function createPersistentOntologyQueryArtifactCache({
           ontologyQueryArtifactChannelName,
           committedGenerationPath,
           linkedFileStats,
+          ownerToken,
           signal,
         });
       },
@@ -2051,6 +2122,7 @@ export async function createPersistentOntologyQueryArtifactCache({
         signal?.throwIfAborted();
         const state = await readChannelStateGeneration({
           generationPath: generation.path,
+          expectedStats: generation.stats,
           ontologyQueryArtifactChannelName,
           validateReferencedArtifacts: false,
           signal,

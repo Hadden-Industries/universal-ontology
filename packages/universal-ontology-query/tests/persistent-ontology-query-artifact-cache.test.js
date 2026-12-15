@@ -1874,6 +1874,163 @@ describe("persistent ontology query-artifact cache leases and channel state", ()
           ontologyQueryArtifactChannelName: "stable",
         }),
       ).toEqual(state);
+      let removeAlias = false;
+      const observer = await createPersistentOntologyQueryArtifactCache({
+        ...options,
+        fileSystem: {
+          ...nodeFileSystem,
+          async readdir(path, settings) {
+            const names = await nodeFileSystem.readdir(path, settings);
+            return path === directory ? names.sort() : names;
+          },
+          async lstat(path) {
+            const metadata = await nodeFileSystem.lstat(path);
+            if (removeAlias && path === first) {
+              await nodeFileSystem.unlink(second);
+              removeAlias = false;
+            }
+            return metadata;
+          },
+        },
+      });
+      removeAlias = true;
+      expect(
+        await observer.readLastKnownGoodChannelState({
+          ontologyQueryArtifactChannelName: "stable",
+        }),
+      ).toEqual(state);
+      expect(removeAlias).toBe(false);
+    } finally {
+      await nodeFileSystem.rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  test("a replacement reservation does not inherit the earlier occupant's eligibility", async () => {
+    const { parent, cacheRoot } =
+      await createTemporaryCacheRoot("uo-replacement-");
+    try {
+      const options = {
+        ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+        ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+      };
+      const writer = await createPersistentOntologyQueryArtifactCache(options);
+      const { state } = await createInstalledStateFixture(writer);
+      await writer.installLastKnownGoodChannelState({ state });
+      await writer.installLastKnownGoodChannelState({ state });
+      const root = getRepositoryRootPath(cacheRoot);
+      const latest = join(
+        root,
+        "channels",
+        "stable",
+        "state-0000000000000002.json",
+      );
+      const pending = join(root, "temporary", "channel-state-stable-late.json");
+      await nodeFileSystem.writeFile(
+        pending,
+        serializeCanonicalOntologyQueryChannelLastKnownGoodState({
+          ...state,
+          channelManifestHttpValidator: {
+            entityTag: '"uncommitted"',
+            lastModifiedHttpDate: null,
+          },
+        }),
+        { mode: 0o600 },
+      );
+      let replace = false;
+      const observer = await createPersistentOntologyQueryArtifactCache({
+        ...options,
+        fileSystem: {
+          ...nodeFileSystem,
+          async lstat(path) {
+            const stats = await nodeFileSystem.lstat(path);
+            if (replace && path === latest) {
+              await nodeFileSystem.unlink(path);
+              await nodeFileSystem.link(pending, path);
+              replace = false;
+            }
+            return stats;
+          },
+        },
+      });
+      replace = true;
+      expect(
+        await observer.readLastKnownGoodChannelState({
+          ontologyQueryArtifactChannelName: "stable",
+        }),
+      ).toEqual(state);
+      expect(replace).toBe(false);
+    } finally {
+      await nodeFileSystem.rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  test("a writer losing its lease at staging release cannot become a recovery point", async () => {
+    const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-handoff-");
+    try {
+      const options = {
+        ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+        ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+      };
+      const peer = await createPersistentOntologyQueryArtifactCache(options);
+      const { state } = await createInstalledStateFixture(peer);
+      await peer.installLastKnownGoodChannelState({ state });
+      const root = getRepositoryRootPath(cacheRoot);
+      let handoff = false;
+      async function preempt(path) {
+        if (
+          handoff ||
+          dirname(path) !== join(root, "temporary") ||
+          !basename(path).startsWith("channel-state-")
+        )
+          return;
+        handoff = true;
+        await nodeFileSystem.utimes(
+          join(root, "locks", "channels", "stable.lease", "owner.json"),
+          1,
+          1,
+        );
+        await peer.installLastKnownGoodChannelState({ state });
+      }
+      const writer = await createPersistentOntologyQueryArtifactCache({
+        ...options,
+        fileSystem: {
+          ...nodeFileSystem,
+          async unlink(path) {
+            await preempt(path);
+            return nodeFileSystem.unlink(path);
+          },
+          async rename(from, to) {
+            await preempt(from);
+            return nodeFileSystem.rename(from, to);
+          },
+        },
+      });
+      await expect(
+        writer.installLastKnownGoodChannelState({
+          state: {
+            ...state,
+            channelManifestHttpValidator: {
+              entityTag: '"superseded"',
+              lastModifiedHttpDate: null,
+            },
+          },
+        }),
+      ).rejects.toThrow();
+      expect(handoff).toBe(true);
+      const channel = join(root, "channels", "stable");
+      expect((await nodeFileSystem.readdir(channel)).sort()).toEqual([
+        "state-0000000000000001.json",
+        "state-0000000000000003.json",
+      ]);
+      await nodeFileSystem.writeFile(
+        join(channel, "state-0000000000000003.json"),
+        "corrupt",
+      );
+      expect(
+        await peer.readLastKnownGoodChannelState({
+          ontologyQueryArtifactChannelName: "stable",
+        }),
+      ).toEqual(state);
     } finally {
       await nodeFileSystem.rm(parent, { recursive: true, force: true });
     }
