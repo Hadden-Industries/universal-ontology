@@ -1,7 +1,10 @@
 import { EventEmitter } from "node:events";
 
 import { jest } from "@jest/globals";
+import { InMemoryTransport } from "@modelcontextprotocol/client";
+import { serveStdio } from "@modelcontextprotocol/server/stdio";
 
+import { createUniversalOntologyMcpServer } from "../src/createUniversalOntologyMcpServer.js";
 import { UNIVERSAL_ONTOLOGY_MCP_SERVER_INFO } from "../src/universalOntologyMcpMetadata.js";
 import { runUniversalOntologyMcpStdioServer } from "../src/runUniversalOntologyMcpStdioServer.js";
 
@@ -213,6 +216,168 @@ describe("Universal Ontology MCP stdio runner", () => {
     expect(
       runtimeDependencies.createUniversalOntologyMcpServerImplementation,
     ).toHaveBeenCalledTimes(2);
+  });
+
+  test("shares one failed opening, then reuses one successful retry", async () => {
+    const { result, runtimeDependencies, stdioHarness } =
+      await startTestRunner();
+    const initialize =
+      runtimeDependencies.createPersistentOntologyQueryArtifactCacheImplementation;
+    const failure = new Error("temporary startup failure");
+    initialize.mockRejectedValueOnce(failure);
+    try {
+      const attempts = await Promise.allSettled([
+        stdioHarness.factory(),
+        stdioHarness.factory(),
+      ]);
+      expect(attempts).toEqual(
+        Array(2).fill({ status: "rejected", reason: failure }),
+      );
+      expect(initialize).toHaveBeenCalledTimes(1);
+      expect(
+        runtimeDependencies.createUniversalOntologyMcpServerImplementation,
+      ).not.toHaveBeenCalled();
+      await expect(stdioHarness.factory()).resolves.toBe(
+        runtimeDependencies.mcpServer,
+      );
+      await expect(stdioHarness.factory()).resolves.toBe(
+        runtimeDependencies.mcpServer,
+      );
+      expect(initialize).toHaveBeenCalledTimes(2);
+      expect(
+        runtimeDependencies.createOntologyQueryModuleImplementation,
+      ).toHaveBeenCalledTimes(1);
+    } finally {
+      await result.close();
+    }
+  });
+
+  test("the SDK accepts a second initialize on the same connection after startup fails", async () => {
+    const [client, transport] = InMemoryTransport.createLinkedPair();
+    const { result, runtimeDependencies, processSeams } = await startTestRunner(
+      {
+        serveStdioImplementation: (factory, options) =>
+          serveStdio(factory, { ...options, transport }),
+        createUniversalOntologyMcpServerImplementation:
+          createUniversalOntologyMcpServer,
+      },
+    );
+    runtimeDependencies.createPersistentOntologyQueryArtifactCacheImplementation.mockRejectedValueOnce(
+      new Error("private startup failure"),
+    );
+    async function initialize(id) {
+      const reply = Promise.withResolvers();
+      client.onmessage = (message) => {
+        if (message.id === id) reply.resolve(message);
+      };
+      await client.send({
+        jsonrpc: "2.0",
+        id,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "retry", version: "1" },
+        },
+      });
+      return reply.promise;
+    }
+    try {
+      await client.start();
+      expect((await initialize(1)).error.code).toBe(-32603);
+      expect((await initialize(2)).result?.serverInfo).toMatchObject(
+        UNIVERSAL_ONTOLOGY_MCP_SERVER_INFO,
+      );
+      expect(processSeams.standardError.writes.join("")).not.toContain(
+        "private startup failure",
+      );
+    } finally {
+      await result.close();
+      await client.close();
+    }
+  });
+
+  test.each(["before", "during"])(
+    "startup rejected %s shutdown is not a close failure",
+    async (timing) => {
+      const { result, runtimeDependencies, stdioHarness, processSeams } =
+        await startTestRunner();
+      const entered = Promise.withResolvers();
+      const startup = Promise.withResolvers();
+      runtimeDependencies.createOntologyQueryModuleImplementation.mockImplementationOnce(
+        () => {
+          entered.resolve();
+          return startup.promise;
+        },
+      );
+      const opening = expect(stdioHarness.factory()).rejects.toThrow(
+        "opening failed",
+      );
+      await entered.promise;
+      if (timing === "during") processSeams.standardInput.emit("end");
+      startup.reject(new Error("opening failed"));
+      await opening;
+      await expect(result.close()).resolves.toEqual({
+        shutdownOutcome: "graceful",
+      });
+      expect(stdioHarness.stdioServerHandle.close).toHaveBeenCalledTimes(1);
+      expect(processSeams.exitCodes).toEqual([]);
+      expect(processSeams.standardError.writes.join("")).toContain(
+        "MCP_STDIO_SHUTDOWN_COMPLETE",
+      );
+      await expect(stdioHarness.factory()).rejects.toMatchObject({
+        name: "AbortError",
+      });
+      expect(
+        runtimeDependencies.createOntologyQueryModuleImplementation,
+      ).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  test("a workspace acquired during shutdown is closed once and its close error counted", async () => {
+    const { result, runtimeDependencies, stdioHarness, processSeams } =
+      await startTestRunner();
+    const entered = Promise.withResolvers();
+    const startup = Promise.withResolvers();
+    const close = jest.fn().mockRejectedValue(new Error("close failed"));
+    runtimeDependencies.createOntologyQueryModuleImplementation.mockImplementationOnce(
+      () => {
+        entered.resolve();
+        return startup.promise;
+      },
+    );
+    const opening = expect(stdioHarness.factory()).rejects.toMatchObject({
+      name: "AbortError",
+    });
+    await entered.promise;
+    const closing = result.close();
+    startup.resolve({ close });
+    await opening;
+    await expect(closing).resolves.toEqual({ shutdownOutcome: "failed" });
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(processSeams.exitCodes).toEqual([1]);
+    expect(processSeams.standardError.writes.join("")).toContain(
+      "MCP_STDIO_SHUTDOWN_FAILED",
+    );
+    expect(
+      runtimeDependencies.createUniversalOntologyMcpServerImplementation,
+    ).not.toHaveBeenCalled();
+  });
+
+  test("a synchronous transport failure still closes the acquired workspace", async () => {
+    const { result, runtimeDependencies, stdioHarness, processSeams } =
+      await startTestRunner();
+    const close = jest.fn();
+    runtimeDependencies.ontologyQuery.close = close;
+    await stdioHarness.factory();
+    stdioHarness.stdioServerHandle.close.mockImplementationOnce(() => {
+      throw new Error("transport close failed");
+    });
+    await expect(result.close()).resolves.toEqual({
+      shutdownOutcome: "failed",
+    });
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(processSeams.exitCodes).toEqual([1]);
   });
 
   test("aborts lifecycle work and closes exactly once for EOF or repeated signals", async () => {

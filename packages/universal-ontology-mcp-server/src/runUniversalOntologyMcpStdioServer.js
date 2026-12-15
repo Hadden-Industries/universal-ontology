@@ -263,8 +263,13 @@ export async function runUniversalOntologyMcpStdioServer({
     });
   }
 
+  /** Share initialization and success. The SDK can retry a failed opening on the next request. */
   function getSharedOntologyQuery() {
-    ontologyQueryPromise ??= createSharedOntologyQuery();
+    serverLifecycleSignal.throwIfAborted();
+    ontologyQueryPromise ??= createSharedOntologyQuery().catch((error) => {
+      if (!serverLifecycleSignal.aborted) ontologyQueryPromise = undefined;
+      throw error;
+    });
     return ontologyQueryPromise;
   }
 
@@ -305,8 +310,13 @@ export async function runUniversalOntologyMcpStdioServer({
     removeLifecycleHandlers();
     const closeOperation = Promise.resolve().then(async () => {
       await Promise.all([
-        stdioServerHandle.close(),
-        ontologyQueryPromise?.then((query) => query.close?.()),
+        Promise.resolve().then(() => stdioServerHandle.close()),
+        // The SDK reports acquisition failure. Only an acquired workspace
+        // has a close operation whose failure belongs to shutdown.
+        ontologyQueryPromise?.then(
+          (query) => query.close?.(),
+          () => undefined,
+        ),
       ]);
     });
     // Always observe a late close rejection, including after the deadline wins.

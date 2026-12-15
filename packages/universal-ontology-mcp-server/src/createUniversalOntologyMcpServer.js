@@ -165,11 +165,12 @@ export function createUniversalOntologyMcpServer({
     },
   });
 
-  // Tool order is observable. Register broad discovery first so hosts present
   if (direct) {
     registerOntologyDocumentTools(server, ontologyQuery, serverLifecycleSignal);
     return server;
   }
+
+  // Tool order is observable. Register broad discovery first so hosts present
   // the intended search-then-resolve workflow deterministically.
   server.registerTool(
     SEARCH_ENTITIES_TOOL_NAME,

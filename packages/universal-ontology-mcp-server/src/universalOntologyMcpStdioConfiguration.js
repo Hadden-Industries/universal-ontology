@@ -49,10 +49,11 @@ const VALUE_OPTION_DEFINITIONS = Object.freeze({
     environmentVariableName: "UNIVERSAL_ONTOLOGY_MCP_CACHE_MAXIMUM_BYTES",
   },
 });
+const LOOPBACK_ORIGIN_FLAG = "--allow-insecure-loopback-artifact-origin";
 const FLAG_OPTION_NAMES = new Set([
   "--help",
   "--version",
-  "--allow-insecure-loopback-artifact-origin",
+  LOOPBACK_ORIGIN_FLAG,
 ]);
 
 export const UNIVERSAL_ONTOLOGY_MCP_STDIO_HELP_TEXT = `Universal Ontology MCP Server
@@ -434,6 +435,14 @@ export function parseUniversalOntologyMcpStdioConfiguration({
     operationMode === "serve_stdio" ? environment : {};
   const effectiveValuesByOptionName =
     operationMode === "serve_stdio" ? valuesByOptionName : new Map();
+  // Flags are separate from configured values. Only HTTP sources can use this one.
+  const allowInsecureLoopbackOntologyQueryArtifactOrigin =
+    operationMode === "serve_stdio" &&
+    presentFlagOptionNames.has(LOOPBACK_ORIGIN_FLAG);
+  function rejectLocalSourceLoopbackFlag() {
+    if (allowInsecureLoopbackOntologyQueryArtifactOrigin)
+      throwConfigurationError(LOOPBACK_ORIGIN_FLAG);
+  }
   const configured = (optionName) =>
     readConfiguredValue({
       optionName,
@@ -462,6 +471,7 @@ export function parseUniversalOntologyMcpStdioConfiguration({
       valuesByOptionName: effectiveValuesByOptionName,
       environment: effectiveEnvironment,
     });
+    rejectLocalSourceLoopbackFlag();
     if (
       sourceMode !== undefined &&
       !["preserve", "compatible"].includes(sourceMode)
@@ -539,11 +549,7 @@ export function parseUniversalOntologyMcpStdioConfiguration({
       environment: effectiveEnvironment,
     });
 
-    if (
-      presentFlagOptionNames.has("--allow-insecure-loopback-artifact-origin")
-    ) {
-      throwConfigurationError("--allow-insecure-loopback-artifact-origin");
-    }
+    rejectLocalSourceLoopbackFlag();
 
     return Object.freeze({
       operationMode,
@@ -568,9 +574,6 @@ export function parseUniversalOntologyMcpStdioConfiguration({
     valuesByOptionName: effectiveValuesByOptionName,
     environment: effectiveEnvironment,
   });
-  const allowInsecureLoopbackOntologyQueryArtifactOrigin =
-    operationMode === "serve_stdio" &&
-    presentFlagOptionNames.has("--allow-insecure-loopback-artifact-origin");
   const configuredCacheDirectoryPath = readConfiguredValue({
     optionName: "--cache-directory",
     valuesByOptionName: effectiveValuesByOptionName,

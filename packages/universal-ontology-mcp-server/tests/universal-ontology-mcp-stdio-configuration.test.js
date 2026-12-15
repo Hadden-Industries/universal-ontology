@@ -64,6 +64,24 @@ describe("Universal Ontology MCP stdio configuration", () => {
     },
   );
 
+  test.each([
+    [["--ontology-file=core.owl"], {}],
+    [["--ontology-root=ontologies"], {}],
+    [[], { UNIVERSAL_ONTOLOGY_MCP_ONTOLOGY_FILE: "core.owl" }],
+    [["--query-artifact-source=file-system"], {}],
+  ])(
+    "rejects the loopback flag with local source %j and environment %j",
+    (args, environment) => {
+      const optionName = "--allow-insecure-loopback-artifact-origin";
+      expect(() =>
+        parseConfiguration({
+          commandLineArguments: [...args, optionName],
+          environment,
+        }),
+      ).toThrow(expect.objectContaining({ optionName, exitCode: 2 }));
+    },
+  );
+
   test("returns the strict standalone HTTP defaults with one package-version authority", () => {
     const configuration = parseConfiguration();
 
