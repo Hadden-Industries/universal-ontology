@@ -250,36 +250,37 @@ async function ensureManagedDirectory({
   });
 }
 
-/** An enumerated child can disappear before descent. Required roots must remain readable. */
-async function listChildEntriesIfPresent(fileSystem, path) {
+/** Read names only. Resolving unknown entry types in readdir can lose all siblings on one miss. */
+async function listChildNamesIfPresent(fileSystem, path) {
   try {
-    return await fileSystem.readdir(path, { withFileTypes: true });
+    return await fileSystem.readdir(path);
   } catch (error) {
     if (isMissingPathError(error)) return [];
     throw error;
   }
 }
 
+/** Validate surviving children and account for every mandatory directory reached by this walk. */
 async function verifyManagedTree({
   rootPath,
   directoryPath,
+  pendingRequiredDirectories,
   fileSystem,
   platform,
   effectiveUserId,
 }) {
   assertContainedPath(rootPath, directoryPath);
-  const entries =
-    directoryPath === rootPath
-      ? await fileSystem.readdir(directoryPath, { withFileTypes: true })
-      : await listChildEntriesIfPresent(fileSystem, directoryPath);
+  const names = pendingRequiredDirectories.delete(directoryPath)
+    ? await fileSystem.readdir(directoryPath)
+    : await listChildNamesIfPresent(fileSystem, directoryPath);
 
-  for (const entry of entries) {
-    const entryPath = join(directoryPath, entry.name);
+  for (const name of names) {
+    const entryPath = join(directoryPath, name);
     assertContainedPath(rootPath, entryPath);
     const stats = await readStatsIfPresent(fileSystem, entryPath);
 
     // Another cache can remove its completed probe or temporary artifact after
-    // enumeration. An absent entry is harmless; inspect every remaining entry.
+    // enumeration. Required directories still outstanding will fail the walk.
     if (!stats) {
       continue;
     }
@@ -294,6 +295,7 @@ async function verifyManagedTree({
       await verifyManagedTree({
         rootPath,
         directoryPath: entryPath,
+        pendingRequiredDirectories,
         fileSystem,
         platform,
         effectiveUserId,
@@ -829,13 +831,20 @@ export async function createPersistentOntologyQueryArtifactCache({
       });
     }
 
+    const pendingRequiredDirectories = new Set(managedDirectoryPaths);
     await verifyManagedTree({
       rootPath: cacheRootPath,
       directoryPath: cacheRootPath,
+      pendingRequiredDirectories,
       fileSystem,
       platform,
       effectiveUserId,
     });
+    if (pendingRequiredDirectories.size) {
+      throw new Error(
+        "A required cache directory disappeared during initialization.",
+      );
+    }
   } catch (error) {
     if (error instanceof OntologyQueryArtifactCacheInitializationError) {
       throw error;
@@ -1412,6 +1421,7 @@ export async function createPersistentOntologyQueryArtifactCache({
     }
   }
 
+  /** Readers may use surviving generations. Eviction requires a complete listing. */
   async function listChannelStateGenerations(ontologyQueryArtifactChannelName) {
     const channelDirectoryPath = join(
       repositoryRootPath,
@@ -1419,22 +1429,24 @@ export async function createPersistentOntologyQueryArtifactCache({
       ontologyQueryArtifactChannelName,
     );
     const generations = [];
+    let complete = true;
 
     try {
-      for (const entry of await fileSystem.readdir(channelDirectoryPath, {
-        withFileTypes: true,
-      })) {
-        const entryPath = join(channelDirectoryPath, entry.name);
+      for (const name of await fileSystem.readdir(channelDirectoryPath)) {
+        const entryPath = join(channelDirectoryPath, name);
         assertContainedPath(repositoryRootPath, entryPath);
         const stats = await readStatsIfPresent(fileSystem, entryPath);
-        if (!stats) continue;
+        if (!stats) {
+          complete = false;
+          continue;
+        }
         verifyManagedStats({
           stats,
           expectedType: "file",
           platform,
           effectiveUserId,
         });
-        const match = CHANNEL_STATE_FILE_NAME_PATTERN.exec(entry.name);
+        const match = CHANNEL_STATE_FILE_NAME_PATTERN.exec(name);
 
         if (!match) {
           continue;
@@ -1448,7 +1460,6 @@ export async function createPersistentOntologyQueryArtifactCache({
 
         generations.push({
           generation,
-          fileName: entry.name,
           path: entryPath,
         });
       }
@@ -1456,11 +1467,11 @@ export async function createPersistentOntologyQueryArtifactCache({
       throw createInitializationError("UNSAFE_CACHE_DIRECTORY", error);
     }
 
-    return generations.sort(
-      (left, right) => right.generation - left.generation,
-    );
+    generations.sort((left, right) => right.generation - left.generation);
+    return { generations, complete };
   }
 
+  /** Missing (undefined) signals a stale listing. Invalid retained bytes (null) confer no protection. */
   async function readChannelStateGeneration({
     generationPath,
     ontologyQueryArtifactChannelName,
@@ -1482,7 +1493,7 @@ export async function createPersistentOntologyQueryArtifactCache({
     }
 
     if (!openedState) {
-      return null;
+      return undefined;
     }
 
     const { fileHandle, openedStats } = openedState;
@@ -1544,9 +1555,10 @@ export async function createPersistentOntologyQueryArtifactCache({
     requireOntologyQueryArtifactChannelName(ontologyQueryArtifactChannelName);
     signal?.throwIfAborted();
 
-    for (const generation of await listChannelStateGenerations(
+    const { generations } = await listChannelStateGenerations(
       ontologyQueryArtifactChannelName,
-    )) {
+    );
+    for (const generation of generations) {
       const state = await readChannelStateGeneration({
         generationPath: generation.path,
         ontologyQueryArtifactChannelName,
@@ -1586,7 +1598,7 @@ export async function createPersistentOntologyQueryArtifactCache({
     ontologyQueryArtifactChannelName,
     signal,
   }) {
-    const generations = await listChannelStateGenerations(
+    const { generations } = await listChannelStateGenerations(
       ontologyQueryArtifactChannelName,
     );
     const retainedGenerationPaths = new Set();
@@ -1672,7 +1684,7 @@ export async function createPersistentOntologyQueryArtifactCache({
           let committed = false;
 
           for (let attempt = 0; attempt < 8 && !committed; attempt += 1) {
-            const generations = await listChannelStateGenerations(
+            const { generations } = await listChannelStateGenerations(
               ontologyQueryArtifactChannelName,
             );
             const nextGeneration = (generations[0]?.generation ?? 0) + 1;
@@ -1744,13 +1756,12 @@ export async function createPersistentOntologyQueryArtifactCache({
     const artifactFiles = [];
 
     try {
-      for (const digestDirectoryEntry of await fileSystem.readdir(
+      for (const digestDirectoryName of await fileSystem.readdir(
         artifactSha256DirectoryPath,
-        { withFileTypes: true },
       )) {
         const digestDirectoryPath = join(
           artifactSha256DirectoryPath,
-          digestDirectoryEntry.name,
+          digestDirectoryName,
         );
         assertContainedPath(repositoryRootPath, digestDirectoryPath);
         const digestDirectoryStats = await readStatsIfPresent(
@@ -1765,21 +1776,17 @@ export async function createPersistentOntologyQueryArtifactCache({
           effectiveUserId,
         });
 
-        if (
-          !ARTIFACT_DIGEST_DIRECTORY_NAME_PATTERN.test(
-            digestDirectoryEntry.name,
-          )
-        ) {
+        if (!ARTIFACT_DIGEST_DIRECTORY_NAME_PATTERN.test(digestDirectoryName)) {
           throw new Error(
             "The artifact cache contains an unexpected digest directory.",
           );
         }
 
-        for (const artifactEntry of await listChildEntriesIfPresent(
+        for (const artifactName of await listChildNamesIfPresent(
           fileSystem,
           digestDirectoryPath,
         )) {
-          const artifactPath = join(digestDirectoryPath, artifactEntry.name);
+          const artifactPath = join(digestDirectoryPath, artifactName);
           assertContainedPath(repositoryRootPath, artifactPath);
           const artifactStats = await readStatsIfPresent(
             fileSystem,
@@ -1792,11 +1799,11 @@ export async function createPersistentOntologyQueryArtifactCache({
             platform,
             effectiveUserId,
           });
-          const match = ARTIFACT_FILE_NAME_PATTERN.exec(artifactEntry.name);
+          const match = ARTIFACT_FILE_NAME_PATTERN.exec(artifactName);
 
           if (
             !match ||
-            match[1].slice(0, 2) !== digestDirectoryEntry.name ||
+            match[1].slice(0, 2) !== digestDirectoryName ||
             !Number.isSafeInteger(artifactStats.size) ||
             artifactStats.size < 0
           ) {
@@ -1819,14 +1826,17 @@ export async function createPersistentOntologyQueryArtifactCache({
     return artifactFiles;
   }
 
+  /** Return false when a writer may have published a replacement outside the listing. */
   async function addRetainedStateArtifactProtection(
     protectedArtifactSha256Values,
     signal,
   ) {
     for (const ontologyQueryArtifactChannelName of ONTOLOGY_QUERY_ARTIFACT_CHANNEL_NAME_VALUES) {
-      for (const generation of await listChannelStateGenerations(
+      const { generations, complete } = await listChannelStateGenerations(
         ontologyQueryArtifactChannelName,
-      )) {
+      );
+      if (!complete) return false;
+      for (const generation of generations) {
         signal?.throwIfAborted();
         const state = await readChannelStateGeneration({
           generationPath: generation.path,
@@ -1835,6 +1845,7 @@ export async function createPersistentOntologyQueryArtifactCache({
           signal,
         });
 
+        if (state === undefined) return false;
         if (state) {
           protectedArtifactSha256Values.add(
             state.ontologyQueryChannelManifestReference.sha256,
@@ -1845,6 +1856,7 @@ export async function createPersistentOntologyQueryArtifactCache({
         }
       }
     }
+    return true;
   }
 
   async function writeCacheOperationalEvent(event) {
@@ -1877,8 +1889,13 @@ export async function createPersistentOntologyQueryArtifactCache({
       );
     }
 
-    await addRetainedStateArtifactProtection(protectedDigests, signal);
     const artifactFiles = await listCanonicalArtifactFiles();
+    // A concurrent rotation can retire an observed generation and introduce
+    // new references. Defer deletion until the next complete protection scan.
+    if (!(await addRetainedStateArtifactProtection(protectedDigests, signal))) {
+      signal?.throwIfAborted();
+      return;
+    }
     let retainedArtifactByteSize = artifactFiles.reduce(
       (total, artifact) => total + artifact.stats.size,
       0,

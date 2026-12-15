@@ -403,9 +403,11 @@ describe("persistent HTTP ontology query-artifact repository", () => {
     }
   });
 
-  test("honors cancellation during a pruning warning", async () => {
+  test("honors cancellation during a pruning warning without waiting for the sink", async () => {
     const fixture = await createRepositoryFixture();
     const controller = new AbortController();
+    const delivery = Promise.withResolvers();
+    const started = Promise.withResolvers();
     try {
       const { repository } = await fixture.createRepositoryInstance({
         decoratePersistentCache: (cache) => ({
@@ -416,16 +418,26 @@ describe("persistent HTTP ontology query-artifact repository", () => {
             return cache.prune(options);
           },
         }),
-        writeOperationalEvent: () => controller.abort(),
+        writeOperationalEvent() {
+          controller.abort();
+          started.resolve();
+          return delivery.promise;
+        },
       });
+      const read = repository.readOntologyReleaseQueryIndex({
+        relativePath: fixture.releaseArtifact.queryIndexRelativePath,
+        signal: controller.signal,
+      });
+      await Promise.race([started.promise, read]);
       await expect(
-        repository.readOntologyReleaseQueryIndex({
-          relativePath: fixture.releaseArtifact.queryIndexRelativePath,
-          signal: controller.signal,
-        }),
+        Promise.race([
+          read,
+          new Promise((resolve) => setImmediate(() => resolve("stalled"))),
+        ]),
       ).rejects.toMatchObject({ name: "AbortError" });
       expect(controller.signal.aborted).toBe(true);
     } finally {
+      delivery.reject(new Error("late sink failure"));
       await fixture.close();
     }
   });

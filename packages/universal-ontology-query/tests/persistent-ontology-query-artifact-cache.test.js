@@ -382,11 +382,7 @@ describe("persistent ontology query-artifact cache initialization", () => {
             if (path === temporaryDirectoryPath) {
               // Return a real directory observation, then let the other cache
               // finish its normal cleanup before this cache inspects entries.
-              expect(
-                entries.some(
-                  ({ name }) => name === basename(ownerProbePaths[0]),
-                ),
-              ).toBe(true);
+              expect(entries).toContain(basename(ownerProbePaths[0]));
               expect(
                 (await nodeFileSystem.lstat(ownerProbePaths[0])).isFile(),
               ).toBe(true);
@@ -457,6 +453,48 @@ describe("persistent ontology query-artifact cache initialization", () => {
       await nodeFileSystem.rm(parent, { recursive: true, force: true });
     }
   });
+
+  test.each(["lstat", "readdir"])(
+    "refuses a required channel directory lost before %s",
+    async (operation) => {
+      const { parent, cacheRoot } =
+        await createTemporaryCacheRoot("uo-layout-");
+      try {
+        const channel = join(
+          getRepositoryRootPath(cacheRoot),
+          "channels",
+          "stable",
+        );
+        let enumerated = false;
+        const fileSystem = {
+          ...nodeFileSystem,
+          async readdir(path, options) {
+            const entries = await nodeFileSystem.readdir(path, options);
+            if (path === dirname(channel)) enumerated = true;
+            return entries;
+          },
+        };
+        const original = fileSystem[operation];
+        fileSystem[operation] = async (path, ...args) => {
+          if (enumerated && path === channel) await nodeFileSystem.rmdir(path);
+          return original(path, ...args);
+        };
+        await expect(
+          createPersistentOntologyQueryArtifactCache({
+            ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+            ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+            fileSystem,
+          }),
+        ).rejects.toMatchObject({ safeErrorCode: "UNSAFE_CACHE_DIRECTORY" });
+        expect(enumerated).toBe(true);
+        await expect(nodeFileSystem.lstat(channel)).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+      } finally {
+        await nodeFileSystem.rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
 
   test("keeps metadata permission errors fatal during cache tree verification", async () => {
     const { parent, cacheRoot } = await createTemporaryCacheRoot(
@@ -1848,6 +1886,106 @@ describe("persistent ontology query-artifact cache eviction", () => {
       }
     },
   );
+
+  test.each(["lstat", "open"])(
+    "defers eviction when a writer retires a listed generation before %s",
+    async (operation) => {
+      const { parent, cacheRoot } =
+        await createTemporaryCacheRoot("uo-rotation-");
+      const options = {
+        ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+        ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+        maximumPersistentQueryArtifactCacheByteSize: 1,
+      };
+      try {
+        const writer =
+          await createPersistentOntologyQueryArtifactCache(options);
+        const { state } = await createInstalledStateFixture(writer);
+        await writer.installLastKnownGoodChannelState({ state });
+        await writer.installLastKnownGoodChannelState({ state });
+        const latest = await createArtifactFixture("latest catalog");
+        const nextState = {
+          ...state,
+          ontologyQueryCatalogReference: {
+            relativePath: `catalogs/${latest.expectedSha256}.json`,
+            sha256: latest.expectedSha256,
+            byteLength: latest.expectedByteLength,
+          },
+        };
+        await writer.installVerifiedArtifact(latest);
+        const extra = await createArtifactFixture("evict on next sweep");
+        await writer.installVerifiedArtifact(extra);
+        let rotate = false;
+        const reader = await createPersistentOntologyQueryArtifactCache({
+          ...options,
+          fileSystem: {
+            ...nodeFileSystem,
+            async [operation](path, ...args) {
+              if (rotate && basename(path) === "state-0000000000000001.json") {
+                rotate = false;
+                await writer.installLastKnownGoodChannelState({
+                  state: nextState,
+                });
+                await expect(nodeFileSystem.lstat(path)).rejects.toMatchObject({
+                  code: "ENOENT",
+                });
+              }
+              return nodeFileSystem[operation](path, ...args);
+            },
+          },
+        });
+        rotate = true;
+        await reader.prune({});
+        expect(rotate).toBe(false);
+        const channel = { ontologyQueryArtifactChannelName: "stable" };
+        expect(await writer.readLastKnownGoodChannelState(channel)).toEqual(
+          nextState,
+        );
+        expect(await writer.readVerifiedArtifact(extra)).toEqual(extra.bytes);
+        await reader.prune({});
+        expect(await writer.readVerifiedArtifact(extra)).toBeNull();
+        expect(await writer.readLastKnownGoodChannelState(channel)).toEqual(
+          nextState,
+        );
+      } finally {
+        await nodeFileSystem.rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test("continues inspecting surviving siblings on filesystems without entry types", async () => {
+    const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-entries-");
+    try {
+      const artifact = await createArtifactFixture("still present");
+      const directory = dirname(
+        getArtifactPath(cacheRoot, artifact.expectedSha256),
+      );
+      const cache = await createPersistentOntologyQueryArtifactCache({
+        ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+        ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+        maximumPersistentQueryArtifactCacheByteSize: 1,
+        fileSystem: {
+          ...nodeFileSystem,
+          async readdir(path, options) {
+            const entries = await nodeFileSystem.readdir(path, options);
+            if (path === directory && options?.withFileTypes) {
+              // Node must stat each unknown type. One disappearing sibling rejects the entire result.
+              throw Object.assign(
+                new Error("entry disappeared during type lookup"),
+                { code: "ENOENT" },
+              );
+            }
+            return entries;
+          },
+        },
+      });
+      await cache.installVerifiedArtifact(artifact);
+      await cache.prune({});
+      expect(await cache.readVerifiedArtifact(artifact)).toBeNull();
+    } finally {
+      await nodeFileSystem.rm(parent, { recursive: true, force: true });
+    }
+  });
 
   test("protects active artifacts and every retained state's manifest and catalog", async () => {
     const { parent, cacheRoot } = await createTemporaryCacheRoot(

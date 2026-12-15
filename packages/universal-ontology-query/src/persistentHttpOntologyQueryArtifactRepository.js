@@ -403,15 +403,18 @@ export function createPersistentHttpOntologyQueryArtifactRepository({
     } catch (error) {
       if (isCancellation(error, signal)) throw signal?.reason ?? error;
       try {
-        await writeOperationalEvent(
-          Object.freeze({
-            eventName: "ontology_query_artifact_cache_prune_failed",
-            severity: "warning",
-            outcome: "incomplete",
-            safeErrorCode: "CACHE_PRUNING_INCOMPLETE",
-            channel: parsedChannelName,
-          }),
-        );
+        // The sink may stall or reject asynchronously. Never hold a read open for it.
+        void Promise.resolve(
+          writeOperationalEvent(
+            Object.freeze({
+              eventName: "ontology_query_artifact_cache_prune_failed",
+              severity: "warning",
+              outcome: "incomplete",
+              safeErrorCode: "CACHE_PRUNING_INCOMPLETE",
+              channel: parsedChannelName,
+            }),
+          ),
+        ).catch(() => {});
       } catch {
         // A failed warning sink must not discard the verified result either.
       }
