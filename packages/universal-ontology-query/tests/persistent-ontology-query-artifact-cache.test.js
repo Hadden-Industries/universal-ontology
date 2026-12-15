@@ -1703,6 +1703,70 @@ describe("persistent ontology query-artifact cache leases and channel state", ()
     },
   );
 
+  test("promotes a catalog inside its own population lease", async () => {
+    const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-nested-");
+    try {
+      const cache = await createPersistentOntologyQueryArtifactCache({
+        ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+        ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+        leaseAcquisitionTimeoutMilliseconds: 0,
+      });
+      const { state, catalogArtifact } =
+        await createInstalledStateFixture(cache);
+      await cache.withArtifactPopulationLease({
+        expectedSha256: catalogArtifact.expectedSha256,
+        operation: () => cache.installLastKnownGoodChannelState({ state }),
+      });
+      expect(
+        await cache.readLastKnownGoodChannelState({
+          ontologyQueryArtifactChannelName: "stable",
+        }),
+      ).toEqual(state);
+    } finally {
+      await nodeFileSystem.rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  test("another channel can publish a shared catalog during generation retirement", async () => {
+    const { parent, cacheRoot } =
+      await createTemporaryCacheRoot("uo-retirement-");
+    try {
+      const options = {
+        ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+        ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+        leaseAcquisitionTimeoutMilliseconds: 0,
+      };
+      const peer = await createPersistentOntologyQueryArtifactCache(options);
+      const { state } = await createInstalledStateFixture(peer);
+      const development = {
+        ...state,
+        ontologyQueryArtifactChannelName: "development",
+      };
+      const writer = await createPersistentOntologyQueryArtifactCache({
+        ...options,
+        fileSystem: {
+          ...nodeFileSystem,
+          async unlink(path) {
+            if (basename(path) === "state-0000000000000001.json")
+              await peer.installLastKnownGoodChannelState({
+                state: development,
+              });
+            return nodeFileSystem.unlink(path);
+          },
+        },
+      });
+      for (let i = 0; i < 3; i += 1)
+        await writer.installLastKnownGoodChannelState({ state });
+      expect(
+        await peer.readLastKnownGoodChannelState({
+          ontologyQueryArtifactChannelName: "development",
+        }),
+      ).toEqual(development);
+    } finally {
+      await nodeFileSystem.rm(parent, { recursive: true, force: true });
+    }
+  });
+
   test("allocates distinct generations to concurrent channel writers", async () => {
     const { parent, cacheRoot } = await createTemporaryCacheRoot(
       "uo-cache-channel-state-writers-",
@@ -2103,6 +2167,76 @@ describe("persistent ontology query-artifact cache eviction", () => {
     }
   });
 
+  test("stops a sweep when a read changes its eviction order", async () => {
+    const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-recency-");
+    try {
+      const older = await createArtifactFixture("old");
+      const newer = await createArtifactFixture("new");
+      const oldestPath = getArtifactPath(cacheRoot, older.expectedSha256);
+      let observations;
+      const cache = await createPersistentOntologyQueryArtifactCache({
+        ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+        ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+        maximumPersistentQueryArtifactCacheByteSize: 3,
+        fileSystem: {
+          ...nodeFileSystem,
+          async lstat(path) {
+            if (path === oldestPath && observations !== undefined) {
+              observations += 1;
+              if (observations === 2) await nodeFileSystem.utimes(path, 2, 2);
+            }
+            return nodeFileSystem.lstat(path);
+          },
+        },
+      });
+      await cache.installVerifiedArtifact(older);
+      await cache.installVerifiedArtifact(newer);
+      const newestPath = getArtifactPath(cacheRoot, newer.expectedSha256);
+      await nodeFileSystem.utimes(oldestPath, 1, 1);
+      await nodeFileSystem.utimes(newestPath, 3, 3);
+      observations = 0;
+      await cache.prune({});
+      expect(observations).toBe(2);
+      await nodeFileSystem.access(newestPath);
+      await cache.prune({});
+      expect(await cache.readVerifiedArtifact(older)).toBeNull();
+      expect(await cache.readVerifiedArtifact(newer)).toEqual(newer.bytes);
+    } finally {
+      await nodeFileSystem.rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  test("redacts channel heartbeat inspection failures during pruning", async () => {
+    const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-inspect-");
+    try {
+      const error = Object.assign(new Error(cacheRoot), { code: "EACCES" });
+      const cache = await createPersistentOntologyQueryArtifactCache({
+        ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+        ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+        maximumPersistentQueryArtifactCacheByteSize: 1,
+        fileSystem: {
+          ...nodeFileSystem,
+          async lstat(path) {
+            if (basename(path) === "stable.lease") throw error;
+            return nodeFileSystem.lstat(path);
+          },
+        },
+      });
+      const artifact = await createArtifactFixture("eligible");
+      await cache.installVerifiedArtifact(artifact);
+      await expect(cache.prune({})).rejects.toMatchObject({
+        safeErrorCode: "UNSAFE_CACHE_DIRECTORY",
+        cause: error,
+        message: expect.not.stringContaining(cacheRoot),
+      });
+      expect(await cache.readVerifiedArtifact(artifact)).toEqual(
+        artifact.bytes,
+      );
+    } finally {
+      await nodeFileSystem.rm(parent, { recursive: true, force: true });
+    }
+  });
+
   test("overlapping sweeps do not charge the same overage to two different indexes", async () => {
     const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-sweeps-");
     try {
@@ -2196,6 +2330,69 @@ describe("persistent ontology query-artifact cache eviction", () => {
         }),
       ).toEqual(state);
     } finally {
+      await nodeFileSystem.rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  test("a publisher revalidates its own reference after an earlier eviction completes", async () => {
+    const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-publish-");
+    const entered = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    let sweep;
+    try {
+      const options = {
+        ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+        ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+        maximumPersistentQueryArtifactCacheByteSize: 1,
+      };
+      const observed = Promise.withResolvers();
+      const writer = await createPersistentOntologyQueryArtifactCache({
+        ...options,
+        fileSystem: {
+          ...nodeFileSystem,
+          async mkdir(path, settings) {
+            if (path.endsWith(".eviction.lease")) observed.resolve();
+            return nodeFileSystem.mkdir(path, settings);
+          },
+        },
+      });
+      const { state, manifestArtifact, catalogArtifact } =
+        await createInstalledStateFixture(writer);
+      const catalog = getArtifactPath(
+        cacheRoot,
+        catalogArtifact.expectedSha256,
+      );
+      const reader = await createPersistentOntologyQueryArtifactCache({
+        ...options,
+        fileSystem: {
+          ...nodeFileSystem,
+          async unlink(path) {
+            if (path === catalog) {
+              entered.resolve();
+              await resume.promise;
+            }
+            return nodeFileSystem.unlink(path);
+          },
+        },
+      });
+      sweep = reader.prune({
+        protectedArtifactSha256Values: [manifestArtifact.expectedSha256],
+      });
+      await Promise.race([entered.promise, sweep]);
+      const promotion = writer.installLastKnownGoodChannelState({ state });
+      await Promise.race([observed.promise, promotion]);
+      resume.resolve();
+      await expect(promotion).rejects.toThrow("absent or corrupt");
+      await sweep;
+      await writer.installVerifiedArtifact(catalogArtifact);
+      expect(
+        await writer.readLastKnownGoodChannelState({
+          ontologyQueryArtifactChannelName: "stable",
+        }),
+      ).toBeNull();
+    } finally {
+      resume.resolve();
+      await sweep;
       await nodeFileSystem.rm(parent, { recursive: true, force: true });
     }
   });

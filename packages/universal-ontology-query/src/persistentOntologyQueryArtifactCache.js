@@ -1004,14 +1004,17 @@ export async function createPersistentOntologyQueryArtifactCache({
     );
   }
 
-  async function tryReclaimStaleLease(leaseDirectoryPath) {
-    let heartbeat;
-
+  /** Keep lease inspection errors within the cache's path-redacted error contract. */
+  async function inspectLeaseHeartbeat(leaseDirectoryPath) {
     try {
-      heartbeat = await readLeaseHeartbeat(leaseDirectoryPath);
+      return await readLeaseHeartbeat(leaseDirectoryPath);
     } catch (error) {
       throw createInitializationError("UNSAFE_CACHE_DIRECTORY", error);
     }
+  }
+
+  async function tryReclaimStaleLease(leaseDirectoryPath) {
+    const heartbeat = await inspectLeaseHeartbeat(leaseDirectoryPath);
 
     if (!heartbeat) {
       return true;
@@ -1700,10 +1703,11 @@ export async function createPersistentOntologyQueryArtifactCache({
         canonicalState.ontologyQueryArtifactChannelName,
       );
     await assertStateReferencedArtifactsArePresent(canonicalState, signal);
-    return withChannelPublicationLeases({
-      state: canonicalState,
+    return withLease({
+      leaseDirectoryPath: channelLeasePath(ontologyQueryArtifactChannelName),
       signal,
       async operation() {
+        await waitForPriorEvictions(canonicalState, signal);
         // Revalidate after waiting for the lease so eviction or a corrupting
         // failure cannot create a newly published incomplete state.
         await assertStateReferencedArtifactsArePresent(canonicalState, signal);
@@ -1789,6 +1793,15 @@ export async function createPersistentOntologyQueryArtifactCache({
 
   function artifactLeasePath(expectedSha256) {
     return join(artifactLeaseParentDirectoryPath, `${expectedSha256}.lease`);
+  }
+
+  // Publication can run inside a population callback, so eviction must be
+  // distinguishable from the caller's own population lease.
+  function evictionLeasePath(expectedSha256) {
+    return join(
+      artifactLeaseParentDirectoryPath,
+      `${expectedSha256}.eviction.lease`,
+    );
   }
 
   function withArtifactPopulationLease({ expectedSha256, signal, operation }) {
@@ -1916,23 +1929,41 @@ export async function createPersistentOntologyQueryArtifactCache({
     }
   }
 
-  /** Take unique artifact leases in fixed order before the channel lease to avoid circular waits. */
-  function withChannelPublicationLeases({ state, signal, operation }) {
-    const references = new Set([
+  /**
+   * Under the channel lease, drain only evictions that already claimed a
+   * referenced digest. Later sweeps observe this writer and yield. No digest
+   * lease is held during publication or retirement of earlier generations.
+   */
+  async function waitForPriorEvictions(state, signal) {
+    for (const digest of [
       state.ontologyQueryChannelManifestReference.sha256,
       state.ontologyQueryCatalogReference.sha256,
-    ]);
-    const paths = [...references].sort().map(artifactLeasePath);
-    paths.push(channelLeasePath(state.ontologyQueryArtifactChannelName));
-    function acquire(index) {
-      if (index === paths.length) return operation();
-      return withLease({
-        leaseDirectoryPath: paths[index],
-        signal,
-        operation: () => acquire(index + 1),
-      });
+    ]) {
+      const leaseDirectoryPath = evictionLeasePath(digest);
+      if (await inspectLeaseHeartbeat(leaseDirectoryPath)) {
+        await withLease({ leaseDirectoryPath, signal, operation: () => {} });
+      }
     }
-    return acquire(0);
+  }
+
+  async function hasLiveLease(path) {
+    const heartbeat = await inspectLeaseHeartbeat(path);
+    return (
+      heartbeat &&
+      isCurrentHeartbeat(
+        heartbeat,
+        requireWallClockDate(wallClockTime).getTime(),
+      )
+    );
+  }
+
+  /** A publisher that took its channel first has priority over best-effort deletion. */
+  async function hasChannelWriter(signal) {
+    for (const channel of ONTOLOGY_QUERY_ARTIFACT_CHANNEL_NAME_VALUES) {
+      signal?.throwIfAborted();
+      if (await hasLiveLease(channelLeasePath(channel))) return true;
+    }
+    return false;
   }
 
   /** A stale generation listing defers the sweep. Only over-budget candidates need an eviction lease. */
@@ -1986,20 +2017,7 @@ export async function createPersistentOntologyQueryArtifactCache({
         left.path.localeCompare(right.path),
     );
 
-    // Yield to a publication already in progress. A writer that starts later
-    // shares the affected digest lease, never an unrelated channel-wide lock.
-    for (const channel of ONTOLOGY_QUERY_ARTIFACT_CHANNEL_NAME_VALUES) {
-      signal?.throwIfAborted();
-      const heartbeat = await readLeaseHeartbeat(channelLeasePath(channel));
-      if (
-        heartbeat &&
-        isCurrentHeartbeat(
-          heartbeat,
-          requireWallClockDate(wallClockTime).getTime(),
-        )
-      )
-        return;
-    }
+    if (await hasChannelWriter(signal)) return;
 
     // Rotation may have retired old references during the artifact walk. Skip
     // current references before acquiring leases that their publishers need.
@@ -2025,17 +2043,24 @@ export async function createPersistentOntologyQueryArtifactCache({
         continue;
 
       const complete = await withLease({
-        leaseDirectoryPath: artifactLeasePath(artifact.expectedSha256),
+        leaseDirectoryPath: evictionLeasePath(artifact.expectedSha256),
         signal,
         deferIfBusy: true,
         async operation() {
+          if (
+            (await hasChannelWriter(signal)) ||
+            (await hasLiveLease(artifactLeasePath(artifact.expectedSha256)))
+          )
+            return false;
           // A rotation may have retired as well as added references. Rebuild
           // the small retained set under the candidate's lease before removal.
           const retained = new Set();
           if (!(await addRetainedStateArtifactProtection(retained, signal)))
             return false;
           if (!retained.has(artifact.expectedSha256)) {
-            remainingBytes -= await evictUnchangedArtifact(artifact, signal);
+            const removed = await evictUnchangedArtifact(artifact, signal);
+            if (removed === null) return false;
+            remainingBytes -= removed;
           }
           return true;
         },
@@ -2047,7 +2072,7 @@ export async function createPersistentOntologyQueryArtifactCache({
     }
   }
 
-  /** Return bytes no longer present, leaving a replaced or recently read artifact for the next sweep. */
+  /** Return bytes no longer present or null if a changed candidate invalidates the sweep order. */
   async function evictUnchangedArtifact(artifact, signal) {
     signal?.throwIfAborted();
     try {
@@ -2063,7 +2088,7 @@ export async function createPersistentOntologyQueryArtifactCache({
         !haveSameFileIdentity(currentStats, artifact.stats) ||
         currentStats.mtimeMs !== artifact.stats.mtimeMs
       ) {
-        return 0;
+        return null;
       }
 
       await fileSystem.unlink(artifact.path);
