@@ -403,6 +403,54 @@ describe("persistent HTTP ontology query-artifact repository", () => {
     }
   });
 
+  test.each(["catalog", "index"])(
+    "honors cancellation as the %s warning yields",
+    async (stage) => {
+      const fixture = await createRepositoryFixture();
+      const controller = new AbortController();
+      try {
+        const { repository } = await fixture.createRepositoryInstance({
+          decoratePersistentCache: (cache) => ({
+            ...cache,
+            async prune(options) {
+              const pruningFor = options.protectedArtifactSha256Values.length
+                ? "index"
+                : "catalog";
+              if (pruningFor === stage) throw new Error("pruning failed");
+              return cache.prune(options);
+            },
+          }),
+          async writeOperationalEvent() {
+            await Promise.resolve();
+            controller.abort();
+          },
+        });
+        const request =
+          stage === "catalog"
+            ? repository.readOntologyQueryCatalog({ signal: controller.signal })
+            : repository.readOntologyReleaseQueryIndex({
+                relativePath: fixture.releaseArtifact.queryIndexRelativePath,
+                signal: controller.signal,
+              });
+        await expect(request).rejects.toMatchObject({ name: "AbortError" });
+        expect(controller.signal.aborted).toBe(true);
+        if (stage === "catalog") {
+          await new Promise((resolve) => setImmediate(resolve));
+          expect(await repository.readOntologyQueryCatalog()).toEqual(
+            fixture.catalogBytes,
+          );
+          expect(
+            fixture.httpFixture.requestRecords.filter(({ requestTarget }) =>
+              requestTarget.endsWith("/stable.json"),
+            ),
+          ).toHaveLength(2);
+        }
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
   test("honors cancellation during a pruning warning without waiting for the sink", async () => {
     const fixture = await createRepositoryFixture();
     const controller = new AbortController();

@@ -473,6 +473,7 @@ export function createPersistentHttpOntologyQueryArtifactRepository({
     };
     await cache.installLastKnownGoodChannelState({ state, signal });
     await pruneAfterVerifiedRead([], signal);
+    signal?.throwIfAborted();
 
     return Object.freeze({
       catalog,
@@ -542,6 +543,8 @@ export function createPersistentHttpOntologyQueryArtifactRepository({
       signal,
       async executeOperation({ signal: sharedSignal }) {
         const snapshot = await initializeCatalogSnapshot(sharedSignal);
+        // A final waiter may cancel while an asynchronous warning is delivered.
+        sharedSignal.throwIfAborted();
         pinnedCatalogSnapshot = snapshot;
         return snapshot;
       },
@@ -599,6 +602,7 @@ export function createPersistentHttpOntologyQueryArtifactRepository({
         signal,
       });
       await pruneAfterVerifiedRead([catalogRelease.queryIndexSha256], signal);
+      signal?.throwIfAborted();
       return bytes;
     } catch (error) {
       if (isCancellation(error, signal)) {

@@ -404,7 +404,7 @@ async function writeFlushedPrivateFile({
   return stats;
 }
 
-async function removeOwnedProbePath(fileSystem, path) {
+async function unlinkIfPresent(fileSystem, path) {
   try {
     await fileSystem.unlink(path);
   } catch (error) {
@@ -718,7 +718,7 @@ async function runNoClobberHardLinkCapabilityProbe({
 
   for (const path of [linkedPath, sourcePath, sentinelPath]) {
     try {
-      await removeOwnedProbePath(fileSystem, path);
+      await unlinkIfPresent(fileSystem, path);
     } catch (error) {
       cleanupError ??= error;
     }
@@ -1795,14 +1795,10 @@ export async function createPersistentOntologyQueryArtifactCache({
     return join(artifactLeaseParentDirectoryPath, `${expectedSha256}.lease`);
   }
 
-  // Publication can run inside a population callback, so eviction must be
-  // distinguishable from the caller's own population lease.
-  function evictionLeasePath(expectedSha256) {
-    return join(
-      artifactLeaseParentDirectoryPath,
-      `${expectedSha256}.eviction.lease`,
-    );
-  }
+  // One owner accounts for the shared byte budget, independent of population
+  // and publication. Its temporary claims leave with the sweep lease.
+  const sweepPath = join(artifactLeaseParentDirectoryPath, "eviction.lease");
+  const sweepOwnerPath = join(sweepPath, LEASE_OWNER_FILE_NAME);
 
   function withArtifactPopulationLease({ expectedSha256, signal, operation }) {
     requireSha256(expectedSha256, "expectedSha256");
@@ -1929,20 +1925,42 @@ export async function createPersistentOntologyQueryArtifactCache({
     }
   }
 
-  /**
-   * Under the channel lease, drain only evictions that already claimed a
-   * referenced digest. Later sweeps observe this writer and yield. No digest
-   * lease is held during publication or retirement of earlier generations.
-   */
+  /** Under a channel lease, veto provisional claims and wait only for a removal already in progress. */
   async function waitForPriorEvictions(state, signal) {
-    for (const digest of [
-      state.ontologyQueryChannelManifestReference.sha256,
-      state.ontologyQueryCatalogReference.sha256,
-    ]) {
-      const leaseDirectoryPath = evictionLeasePath(digest);
-      if (await inspectLeaseHeartbeat(leaseDirectoryPath)) {
-        await withLease({ leaseDirectoryPath, signal, operation: () => {} });
+    try {
+      if (!(await hasLiveLease(sweepPath))) return;
+      const deadline =
+        monotonicTimeMilliseconds() + leaseAcquisitionTimeoutMilliseconds;
+      for (const digest of [
+        state.ontologyQueryChannelManifestReference.sha256,
+        state.ontologyQueryCatalogReference.sha256,
+      ]) {
+        const proposed = join(sweepPath, `${digest}.pending`);
+        const active = join(sweepPath, `${digest}.active`);
+        const claim = await readStatsIfPresent(fileSystem, proposed);
+        if (claim) {
+          const owner = await readStatsIfPresent(fileSystem, sweepOwnerPath);
+          if (owner && haveSameFileIdentity(owner, claim)) {
+            // Either this unlink or the sweep's rename wins. Never cancel an active removal.
+            await unlinkIfPresent(fileSystem, proposed);
+          }
+        }
+        while (await readStatsIfPresent(fileSystem, active)) {
+          signal?.throwIfAborted();
+          if (!(await hasLiveLease(sweepPath))) break;
+          if (monotonicTimeMilliseconds() >= deadline) {
+            throw new Error(
+              "Timed out waiting for an active artifact removal.",
+            );
+          }
+          await waitForDelay(leaseRetryDelayMilliseconds, signal);
+        }
       }
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error instanceof OntologyQueryArtifactCacheInitializationError)
+        throw error;
+      throw createInitializationError("UNSAFE_CACHE_DIRECTORY", error);
     }
   }
 
@@ -1995,15 +2013,15 @@ export async function createPersistentOntologyQueryArtifactCache({
       signal?.throwIfAborted();
       return;
     }
-    const artifactFiles = await listCanonicalArtifactFiles();
-    const retainedArtifactByteSize = artifactFiles.reduce(
+    const observedFiles = await listCanonicalArtifactFiles();
+    const observedSize = observedFiles.reduce(
       (total, artifact) => total + artifact.stats.size,
       0,
     );
     signal?.throwIfAborted();
     if (
-      retainedArtifactByteSize <= maximumPersistentQueryArtifactCacheByteSize ||
-      artifactFiles.every(
+      observedSize <= maximumPersistentQueryArtifactCacheByteSize ||
+      observedFiles.every(
         (artifact) =>
           callerProtected.has(artifact.expectedSha256) ||
           observed.has(artifact.expectedSha256),
@@ -2011,64 +2029,84 @@ export async function createPersistentOntologyQueryArtifactCache({
     )
       return;
 
+    if (await hasChannelWriter(signal)) return;
+    try {
+      await withLease({
+        leaseDirectoryPath: sweepPath,
+        signal,
+        deferIfBusy: true,
+        operation: () => evictOverBudgetArtifacts(callerProtected, signal),
+      });
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error instanceof OntologyQueryArtifactCacheInitializationError)
+        throw error;
+      throw createInitializationError("UNSAFE_CACHE_DIRECTORY", error);
+    }
+    signal?.throwIfAborted();
+  }
+
+  /** Recount after admission. A preceding owner may already have removed the excess. */
+  async function evictOverBudgetArtifacts(callerProtected, signal) {
+    const artifactFiles = await listCanonicalArtifactFiles();
+    let remainingBytes = artifactFiles.reduce(
+      (sum, file) => sum + file.stats.size,
+      0,
+    );
+    if (remainingBytes <= maximumPersistentQueryArtifactCacheByteSize) return;
     artifactFiles.sort(
       (left, right) =>
         left.stats.mtimeMs - right.stats.mtimeMs ||
         left.path.localeCompare(right.path),
     );
 
-    if (await hasChannelWriter(signal)) return;
+    const retained = new Set();
+    if (!(await addRetainedStateArtifactProtection(retained, signal))) return;
+    const candidates = artifactFiles.filter(
+      ({ expectedSha256 }) =>
+        !callerProtected.has(expectedSha256) && !retained.has(expectedSha256),
+    );
 
-    // Rotation may have retired old references during the artifact walk. Skip
-    // current references before acquiring leases that their publishers need.
-    const retainedBeforeEviction = new Set();
-    if (
-      !(await addRetainedStateArtifactProtection(
-        retainedBeforeEviction,
-        signal,
-      ))
-    ) {
-      signal?.throwIfAborted();
-      return;
-    }
-    let remainingBytes = retainedArtifactByteSize;
-    for (const artifact of artifactFiles) {
-      signal?.throwIfAborted();
-
-      if (remainingBytes <= maximumPersistentQueryArtifactCacheByteSize) break;
-      if (
-        callerProtected.has(artifact.expectedSha256) ||
-        retainedBeforeEviction.has(artifact.expectedSha256)
-      )
-        continue;
-
-      const complete = await withLease({
-        leaseDirectoryPath: evictionLeasePath(artifact.expectedSha256),
-        signal,
-        deferIfBusy: true,
-        async operation() {
-          if (
-            (await hasChannelWriter(signal)) ||
-            (await hasLiveLease(artifactLeasePath(artifact.expectedSha256)))
-          )
-            return false;
-          // A rotation may have retired as well as added references. Rebuild
-          // the small retained set under the candidate's lease before removal.
-          const retained = new Set();
-          if (!(await addRetainedStateArtifactProtection(retained, signal)))
-            return false;
-          if (!retained.has(artifact.expectedSha256)) {
-            const removed = await evictUnchangedArtifact(artifact, signal);
-            if (removed === null) return false;
-            remainingBytes -= removed;
-          }
-          return true;
-        },
-      });
-      signal?.throwIfAborted();
-      // A busy lease can mean another sweep is paying down the same overage.
-      // Both contention and a stale listing invalidate our remaining byte count.
-      if (complete !== true) return;
+    // Hard links share one flushed owner. Limit outstanding claims, not total
+    // work, and recheck all channel references once per group before deleting.
+    const batchSize = 32;
+    for (let start = 0; start < candidates.length; start += batchSize) {
+      const batch = candidates.slice(start, start + batchSize);
+      for (const { expectedSha256 } of batch) {
+        signal?.throwIfAborted();
+        await fileSystem.link(
+          sweepOwnerPath,
+          join(sweepPath, `${expectedSha256}.pending`),
+        );
+      }
+      if (await hasChannelWriter(signal)) return;
+      const current = new Set();
+      if (!(await addRetainedStateArtifactProtection(current, signal))) return;
+      for (const artifact of batch) {
+        signal?.throwIfAborted();
+        if (remainingBytes <= maximumPersistentQueryArtifactCacheByteSize)
+          return;
+        const digest = artifact.expectedSha256;
+        if (
+          current.has(digest) ||
+          (await hasLiveLease(artifactLeasePath(digest)))
+        )
+          return;
+        const active = join(sweepPath, `${digest}.active`);
+        try {
+          await fileSystem.rename(join(sweepPath, `${digest}.pending`), active);
+        } catch (error) {
+          if (isMissingPathError(error)) return; // A publisher vetoed this claim.
+          throw error;
+        }
+        try {
+          const removed = await evictUnchangedArtifact(artifact, signal);
+          if (removed === null) return;
+          remainingBytes -= removed;
+        } finally {
+          await fileSystem.unlink(active);
+        }
+      }
     }
   }
 

@@ -2183,7 +2183,8 @@ describe("persistent ontology query-artifact cache eviction", () => {
           async lstat(path) {
             if (path === oldestPath && observations !== undefined) {
               observations += 1;
-              if (observations === 2) await nodeFileSystem.utimes(path, 2, 2);
+              // The unlocked estimate and the admitted inventory precede the final check.
+              if (observations === 3) await nodeFileSystem.utimes(path, 2, 2);
             }
             return nodeFileSystem.lstat(path);
           },
@@ -2196,7 +2197,7 @@ describe("persistent ontology query-artifact cache eviction", () => {
       await nodeFileSystem.utimes(newestPath, 3, 3);
       observations = 0;
       await cache.prune({});
-      expect(observations).toBe(2);
+      expect(observations).toBe(3);
       await nodeFileSystem.access(newestPath);
       await cache.prune({});
       expect(await cache.readVerifiedArtifact(older)).toBeNull();
@@ -2237,46 +2238,132 @@ describe("persistent ontology query-artifact cache eviction", () => {
     }
   });
 
-  test("overlapping sweeps do not charge the same overage to two different indexes", async () => {
-    const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-sweeps-");
+  test.each([false, true])(
+    "overlapping sweeps pay down one overage even if victim order changes (%s)",
+    async (reorder) => {
+      const { parent, cacheRoot } =
+        await createTemporaryCacheRoot("uo-sweeps-");
+      try {
+        const options = {
+          ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+          ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+          maximumPersistentQueryArtifactCacheByteSize: 20,
+        };
+        const second =
+          await createPersistentOntologyQueryArtifactCache(options);
+        const artifacts = [];
+        for (const digit of ["1", "2", "3"]) {
+          const artifact = await createArtifactFixture(digit.repeat(10));
+          artifacts.push(artifact);
+          await second.installVerifiedArtifact(artifact);
+          const path = getArtifactPath(cacheRoot, artifact.expectedSha256);
+          await nodeFileSystem.utimes(path, Number(digit), Number(digit));
+        }
+        const oldest = getArtifactPath(cacheRoot, artifacts[0].expectedSha256);
+        let overlapped = false;
+        const first = await createPersistentOntologyQueryArtifactCache({
+          ...options,
+          fileSystem: {
+            ...nodeFileSystem,
+            async unlink(path) {
+              if (path === oldest) {
+                if (reorder) {
+                  const next = getArtifactPath(
+                    cacheRoot,
+                    artifacts[1].expectedSha256,
+                  );
+                  await nodeFileSystem.utimes(next, 0.5, 0.5);
+                }
+                await second.prune({});
+                overlapped = true;
+              }
+              return nodeFileSystem.unlink(path);
+            },
+          },
+        });
+        await first.prune({});
+        expect(overlapped).toBe(true);
+        expect(await second.readVerifiedArtifact(artifacts[0])).toBeNull();
+        for (const artifact of artifacts.slice(1)) {
+          expect(await second.readVerifiedArtifact(artifact)).toEqual(
+            artifact.bytes,
+          );
+        }
+      } finally {
+        await nodeFileSystem.rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test("a sweep amortizes lease flushes across a batch of removals", async () => {
+    const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-batch-");
     try {
-      const options = {
+      let flushes = 0;
+      const cache = await createPersistentOntologyQueryArtifactCache({
         ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
         ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
-        maximumPersistentQueryArtifactCacheByteSize: 20,
-      };
-      const second = await createPersistentOntologyQueryArtifactCache(options);
-      const artifacts = [];
-      for (const digit of ["1", "2", "3"]) {
-        const artifact = await createArtifactFixture(digit.repeat(10));
-        artifacts.push(artifact);
-        await second.installVerifiedArtifact(artifact);
-        const path = getArtifactPath(cacheRoot, artifact.expectedSha256);
-        await nodeFileSystem.utimes(path, Number(digit), Number(digit));
-      }
-      const oldest = getArtifactPath(cacheRoot, artifacts[0].expectedSha256);
-      let overlapped = false;
-      const first = await createPersistentOntologyQueryArtifactCache({
-        ...options,
+        maximumPersistentQueryArtifactCacheByteSize: 1,
         fileSystem: {
           ...nodeFileSystem,
-          async unlink(path) {
-            if (path === oldest) {
-              await second.prune({});
-              overlapped = true;
-            }
-            return nodeFileSystem.unlink(path);
+          async open(path, ...args) {
+            const handle = await nodeFileSystem.open(path, ...args);
+            if (args[0] !== "wx") return handle;
+            const sync = handle.sync.bind(handle);
+            handle.sync = async () => {
+              flushes += 1;
+              return sync();
+            };
+            return handle;
           },
         },
       });
-      await first.prune({});
-      expect(overlapped).toBe(true);
-      expect(await second.readVerifiedArtifact(artifacts[0])).toBeNull();
-      for (const artifact of artifacts.slice(1)) {
-        expect(await second.readVerifiedArtifact(artifact)).toEqual(
-          artifact.bytes,
-        );
+      const artifacts = [];
+      for (let i = 0; i < 12; i += 1) {
+        const artifact = await createArtifactFixture(`unused index ${i}`);
+        await cache.installVerifiedArtifact(artifact);
+        artifacts.push(artifact);
       }
+      expect(flushes).toBeGreaterThan(0);
+      flushes = 0;
+      await cache.prune({});
+      expect(flushes).toBeLessThan(artifacts.length);
+      for (const artifact of artifacts)
+        expect(await cache.readVerifiedArtifact(artifact)).toBeNull();
+    } finally {
+      await nodeFileSystem.rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  test("redacts an eviction lease release failure without losing its cause", async () => {
+    const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-release-");
+    try {
+      const denied = Object.assign(new Error(cacheRoot), { code: "EACCES" });
+      let deleted = false;
+      const artifact = await createArtifactFixture("unused index");
+      const target = getArtifactPath(cacheRoot, artifact.expectedSha256);
+      const cache = await createPersistentOntologyQueryArtifactCache({
+        ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+        ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+        maximumPersistentQueryArtifactCacheByteSize: 1,
+        fileSystem: {
+          ...nodeFileSystem,
+          async unlink(path) {
+            await nodeFileSystem.unlink(path);
+            if (target === path) deleted = true;
+          },
+          async lstat(path) {
+            if (deleted && basename(path) === "owner.json") throw denied;
+            return nodeFileSystem.lstat(path);
+          },
+        },
+      });
+      await cache.installVerifiedArtifact(artifact);
+      await expect(cache.prune({})).rejects.toMatchObject({
+        safeErrorCode: "UNSAFE_CACHE_DIRECTORY",
+        cause: denied,
+        message: expect.not.stringContaining(cacheRoot),
+      });
+      expect(deleted).toBe(true);
     } finally {
       await nodeFileSystem.rm(parent, { recursive: true, force: true });
     }
@@ -2334,6 +2421,49 @@ describe("persistent ontology query-artifact cache eviction", () => {
     }
   });
 
+  test("a publisher can veto a proposed eviction without waiting for the sweep", async () => {
+    const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-veto-");
+    try {
+      const options = {
+        ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+        ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+        maximumPersistentQueryArtifactCacheByteSize: 1,
+        leaseAcquisitionTimeoutMilliseconds: 0,
+      };
+      const writer = await createPersistentOntologyQueryArtifactCache(options);
+      const { state, manifestArtifact, catalogArtifact } =
+        await createInstalledStateFixture(writer);
+      let vetoed = false;
+      const reader = await createPersistentOntologyQueryArtifactCache({
+        ...options,
+        fileSystem: {
+          ...nodeFileSystem,
+          async link(from, to) {
+            await nodeFileSystem.link(from, to);
+            if (basename(to) === `${catalogArtifact.expectedSha256}.pending`) {
+              await writer.installLastKnownGoodChannelState({ state });
+              await expect(nodeFileSystem.lstat(to)).rejects.toMatchObject({
+                code: "ENOENT",
+              });
+              vetoed = true;
+            }
+          },
+        },
+      });
+      await reader.prune({
+        protectedArtifactSha256Values: [manifestArtifact.expectedSha256],
+      });
+      expect(vetoed).toBe(true);
+      expect(
+        await writer.readLastKnownGoodChannelState({
+          ontologyQueryArtifactChannelName: "stable",
+        }),
+      ).toEqual(state);
+    } finally {
+      await nodeFileSystem.rm(parent, { recursive: true, force: true });
+    }
+  });
+
   test("a publisher revalidates its own reference after an earlier eviction completes", async () => {
     const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-publish-");
     const entered = Promise.withResolvers();
@@ -2350,9 +2480,10 @@ describe("persistent ontology query-artifact cache eviction", () => {
         ...options,
         fileSystem: {
           ...nodeFileSystem,
-          async mkdir(path, settings) {
-            if (path.endsWith(".eviction.lease")) observed.resolve();
-            return nodeFileSystem.mkdir(path, settings);
+          async lstat(path, settings) {
+            const stats = await nodeFileSystem.lstat(path, settings);
+            if (path.endsWith(".active")) observed.resolve();
+            return stats;
           },
         },
       });
