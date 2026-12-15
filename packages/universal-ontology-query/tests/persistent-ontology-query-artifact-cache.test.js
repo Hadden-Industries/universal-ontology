@@ -1846,60 +1846,145 @@ describe("persistent ontology query-artifact cache leases and channel state", ()
     }
   });
 
-  test("reads completed replay aliases left by an earlier installer on restart", async () => {
-    const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-alias-");
+  test.each([false, true])(
+    "reads completed replay aliases on restart with concurrent name reuse %s",
+    async (reuse) => {
+      const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-alias-");
+      try {
+        const options = {
+          ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+          ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+        };
+        const writer =
+          await createPersistentOntologyQueryArtifactCache(options);
+        const { state } = await createInstalledStateFixture(writer);
+        const directory = join(
+          getRepositoryRootPath(cacheRoot),
+          "channels",
+          "stable",
+        );
+        const first = join(directory, "state-0000000000000001.json");
+        const second = join(directory, "state-0000000000000002.json");
+        await nodeFileSystem.writeFile(
+          first,
+          serializeCanonicalOntologyQueryChannelLastKnownGoodState(state),
+          { mode: 0o600 },
+        );
+        await nodeFileSystem.link(first, second);
+        const cache = await createPersistentOntologyQueryArtifactCache(options);
+        expect(
+          await cache.readLastKnownGoodChannelState({
+            ontologyQueryArtifactChannelName: "stable",
+          }),
+        ).toEqual(state);
+        let removeAlias = false;
+        const staging = join(
+          getRepositoryRootPath(cacheRoot),
+          "temporary",
+          "channel-state-stable-reused.json",
+        );
+        if (reuse)
+          await nodeFileSystem.writeFile(
+            staging,
+            serializeCanonicalOntologyQueryChannelLastKnownGoodState({
+              ...state,
+              channelManifestHttpValidator: {
+                entityTag: '"pending"',
+                lastModifiedHttpDate: null,
+              },
+            }),
+            { mode: 0o600 },
+          );
+        const observer = await createPersistentOntologyQueryArtifactCache({
+          ...options,
+          fileSystem: {
+            ...nodeFileSystem,
+            async readdir(path, settings) {
+              const names = await nodeFileSystem.readdir(path, settings);
+              return path === directory ? names.sort() : names;
+            },
+            async lstat(path) {
+              const metadata = await nodeFileSystem.lstat(path);
+              if (removeAlias && path === first) {
+                await nodeFileSystem.unlink(second);
+                if (reuse) await nodeFileSystem.link(staging, second);
+                removeAlias = false;
+              }
+              return metadata;
+            },
+          },
+        });
+        removeAlias = true;
+        expect(
+          await observer.readLastKnownGoodChannelState({
+            ontologyQueryArtifactChannelName: "stable",
+          }),
+        ).toEqual(state);
+        expect(removeAlias).toBe(false);
+      } finally {
+        await nodeFileSystem.rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test("a lost admission acknowledgment preserves the fallback already accepted by a successor", async () => {
+    const { parent, cacheRoot } =
+      await createTemporaryCacheRoot("uo-admitted-");
     try {
       const options = {
         ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
         ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
       };
-      const writer = await createPersistentOntologyQueryArtifactCache(options);
-      const { state } = await createInstalledStateFixture(writer);
-      const directory = join(
-        getRepositoryRootPath(cacheRoot),
-        "channels",
-        "stable",
-      );
-      const first = join(directory, "state-0000000000000001.json");
-      const second = join(directory, "state-0000000000000002.json");
-      await nodeFileSystem.writeFile(
-        first,
-        serializeCanonicalOntologyQueryChannelLastKnownGoodState(state),
-        { mode: 0o600 },
-      );
-      await nodeFileSystem.link(first, second);
-      const cache = await createPersistentOntologyQueryArtifactCache(options);
-      expect(
-        await cache.readLastKnownGoodChannelState({
-          ontologyQueryArtifactChannelName: "stable",
-        }),
-      ).toEqual(state);
-      let removeAlias = false;
-      const observer = await createPersistentOntologyQueryArtifactCache({
+      const peer = await createPersistentOntologyQueryArtifactCache(options);
+      const { state } = await createInstalledStateFixture(peer);
+      await peer.installLastKnownGoodChannelState({ state });
+      const root = getRepositoryRootPath(cacheRoot);
+      const admitted = {
+        ...state,
+        channelManifestHttpValidator: {
+          entityTag: '"admitted"',
+          lastModifiedHttpDate: null,
+        },
+      };
+      let interrupted = false;
+      const writer = await createPersistentOntologyQueryArtifactCache({
         ...options,
         fileSystem: {
           ...nodeFileSystem,
-          async readdir(path, settings) {
-            const names = await nodeFileSystem.readdir(path, settings);
-            return path === directory ? names.sort() : names;
-          },
-          async lstat(path) {
-            const metadata = await nodeFileSystem.lstat(path);
-            if (removeAlias && path === first) {
-              await nodeFileSystem.unlink(second);
-              removeAlias = false;
+          async rename(from, to) {
+            await nodeFileSystem.rename(from, to);
+            if (
+              dirname(from) === join(root, "temporary") &&
+              basename(from).startsWith("channel-state-")
+            ) {
+              await nodeFileSystem.utimes(
+                join(root, "locks", "channels", "stable.lease", "owner.json"),
+                1,
+                1,
+              );
+              await peer.installLastKnownGoodChannelState({ state });
+              interrupted = true;
+              throw Object.assign(new Error("lost admission acknowledgment"), {
+                code: "EIO",
+              });
             }
-            return metadata;
           },
         },
       });
-      removeAlias = true;
+      await expect(
+        writer.installLastKnownGoodChannelState({ state: admitted }),
+      ).rejects.toThrow("lost admission acknowledgment");
+      expect(interrupted).toBe(true);
+      const directory = join(root, "channels", "stable");
+      await nodeFileSystem.writeFile(
+        join(directory, "state-0000000000000003.json"),
+        "corrupt",
+      );
       expect(
-        await observer.readLastKnownGoodChannelState({
+        await peer.readLastKnownGoodChannelState({
           ontologyQueryArtifactChannelName: "stable",
         }),
-      ).toEqual(state);
-      expect(removeAlias).toBe(false);
+      ).toEqual(admitted);
     } finally {
       await nodeFileSystem.rm(parent, { recursive: true, force: true });
     }

@@ -1591,12 +1591,13 @@ export async function createPersistentOntologyQueryArtifactCache({
     }
     for (const entry of generations) {
       const aliases = aliasCounts.get(identity(entry));
-      if (!complete && entry.stats.nlink > aliases) {
-        // A missing replay alias can lower the surviving file's link count
-        // after we observed it. Refresh only ambiguous survivors.
+      if (entry.stats.nlink > aliases) {
+        // A replay alias can disappear or be replaced without a missing-path
+        // error. Refresh only identities whose extra links remain unexplained.
         try {
           const current = await readStatsIfPresent(fileSystem, entry.path);
           if (!current || !haveSameFileIdentity(entry.stats, current)) {
+            complete = false;
             entry.provisional = true;
             continue;
           }
@@ -1970,10 +1971,16 @@ export async function createPersistentOntologyQueryArtifactCache({
                 throw error;
             }
           } catch (error) {
-            await unlinkObservedGeneration(
-              committedGenerationPath,
-              linkedFileStats,
-            );
+            // A lost rename acknowledgment can outlive the admitted path if
+            // a successor already released it. Roll back only a reservation
+            // that still has our original, unadmitted staging link.
+            const staged = await readStatsIfPresent(fileSystem, temporaryPath);
+            if (staged && haveSameFileIdentity(staged, linkedFileStats)) {
+              await unlinkObservedGeneration(
+                committedGenerationPath,
+                linkedFileStats,
+              );
+            }
             throw error;
           }
         } catch (error) {
