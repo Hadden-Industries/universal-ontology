@@ -2377,15 +2377,22 @@ describe("persistent ontology query-artifact cache eviction", () => {
     }
   });
 
-  test.each(["ENOTEMPTY", "EEXIST", "EIO"])(
-    "classifies sweep admission %s by its cause",
-    async (code) => {
+  test.each([
+    ["ENOTEMPTY", false],
+    ["EEXIST", false],
+    ["EIO", true],
+    ["EPERM", true],
+    ["EPERM", false],
+  ])(
+    "classifies sweep admission %s by its cause with competing owner %s",
+    async (code, competing) => {
       const { parent, cacheRoot } =
         await createTemporaryCacheRoot("uo-collision-");
       try {
         let attempted = false;
         const error = Object.assign(new Error("admission"), { code });
         const cache = await createPersistentOntologyQueryArtifactCache({
+          platform: "win32",
           ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
           ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
           maximumPersistentQueryArtifactCacheByteSize: 1,
@@ -2394,9 +2401,20 @@ describe("persistent ontology query-artifact cache eviction", () => {
             async rename(from, to) {
               if (basename(to) === "eviction.lease") {
                 attempted = true;
-                if (code === "EIO") {
+                if (competing) {
                   await nodeFileSystem.mkdir(to, { mode: 0o700 });
                   await nodeFileSystem.mkdir(join(to, "peer"), { mode: 0o700 });
+                  await nodeFileSystem.writeFile(
+                    join(to, "peer", "owner.json"),
+                    JSON.stringify({
+                      leaseOwnerKind:
+                        "universal_ontology_query_cache_lease_owner",
+                      leaseOwnerFormatVersion: 1,
+                      ownerProcessId: process.pid,
+                      ownerToken: "peer",
+                    }),
+                    { mode: 0o600 },
+                  );
                 }
                 throw error;
               }
@@ -2406,7 +2424,7 @@ describe("persistent ontology query-artifact cache eviction", () => {
         });
         const artifact = await createArtifactFixture("occupied");
         await cache.installVerifiedArtifact(artifact);
-        if (code === "EIO")
+        if (code === "EIO" || (code === "EPERM" && !competing))
           await expect(cache.prune({})).rejects.toMatchObject({
             safeErrorCode: "UNSAFE_CACHE_DIRECTORY",
             cause: error,
@@ -2672,6 +2690,144 @@ describe("persistent ontology query-artifact cache eviction", () => {
       expect(await cache.readVerifiedArtifact(artifact)).toEqual(
         artifact.bytes,
       );
+    } finally {
+      await nodeFileSystem.rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  test("a heartbeat racing stale detachment cannot republish the expired removal", async () => {
+    const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-renew-");
+    try {
+      const options = {
+        ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+        ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+        maximumPersistentQueryArtifactCacheByteSize: 1,
+      };
+      let renewed = false;
+      const peer = await createPersistentOntologyQueryArtifactCache({
+        ...options,
+        leaseAcquisitionTimeoutMilliseconds: 0,
+        wallClockTime: () => new Date(Date.now() + 31000),
+        fileSystem: {
+          ...nodeFileSystem,
+          async rename(from, to) {
+            if (to.includes(".stale-")) {
+              const time = new Date(Date.now() + 31000);
+              await nodeFileSystem.utimes(join(from, "owner.json"), time, time);
+              renewed = true;
+            }
+            return nodeFileSystem.rename(from, to);
+          },
+        },
+      });
+      const artifact = await createArtifactFixture("old index");
+      await peer.installVerifiedArtifact(artifact);
+      const canonical = getArtifactPath(cacheRoot, artifact.expectedSha256);
+      const reader = await createPersistentOntologyQueryArtifactCache({
+        ...options,
+        fileSystem: {
+          ...nodeFileSystem,
+          async rename(from, to) {
+            if (from === canonical)
+              await peer.withArtifactPopulationLease({
+                expectedSha256: artifact.expectedSha256,
+                operation: () => peer.readVerifiedArtifact(artifact),
+              });
+            return nodeFileSystem.rename(from, to);
+          },
+        },
+      });
+      await expect(reader.prune({})).rejects.toMatchObject({
+        safeErrorCode: "UNSAFE_CACHE_DIRECTORY",
+      });
+      expect(renewed).toBe(true);
+      expect(await peer.readVerifiedArtifact(artifact)).toEqual(artifact.bytes);
+    } finally {
+      await nodeFileSystem.rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  test("a delayed publisher cannot accept a generation while its catalog removal is active", async () => {
+    const { parent, cacheRoot } =
+      await createTemporaryCacheRoot("uo-late-publisher-");
+    try {
+      const options = {
+        ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+        ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+        maximumPersistentQueryArtifactCacheByteSize: 1,
+        leaseAcquisitionTimeoutMilliseconds: 0,
+      };
+      const cache = await createPersistentOntologyQueryArtifactCache(options);
+      const { state, manifestArtifact, catalogArtifact } =
+        await createInstalledStateFixture(cache);
+      const catalog = getArtifactPath(
+        cacheRoot,
+        catalogArtifact.expectedSha256,
+      );
+      const entered = Promise.withResolvers();
+      const resume = Promise.withResolvers();
+      const sweep = await createPersistentOntologyQueryArtifactCache({
+        ...options,
+        fileSystem: {
+          ...nodeFileSystem,
+          async rename(from, to) {
+            if (from === catalog) {
+              entered.resolve();
+              await resume.promise;
+            }
+            return nodeFileSystem.rename(from, to);
+          },
+        },
+      });
+      let removal;
+      const writer = await createPersistentOntologyQueryArtifactCache({
+        ...options,
+        fileSystem: {
+          ...nodeFileSystem,
+          async link(from, to) {
+            if (basename(to) === "state-0000000000000001.json") {
+              await nodeFileSystem.utimes(
+                join(
+                  getRepositoryRootPath(cacheRoot),
+                  "locks",
+                  "channels",
+                  "stable.lease",
+                  "owner.json",
+                ),
+                1,
+                1,
+              );
+              removal = sweep.prune({
+                protectedArtifactSha256Values: [
+                  manifestArtifact.expectedSha256,
+                ],
+              });
+              await Promise.race([removal, entered.promise]);
+            }
+            return nodeFileSystem.link(from, to);
+          },
+        },
+      });
+      let result;
+      try {
+        [result] = await Promise.allSettled([
+          writer.installLastKnownGoodChannelState({ state }),
+        ]);
+      } finally {
+        resume.resolve();
+        await removal;
+      }
+      expect(removal).toBeDefined();
+      expect(result).toMatchObject({
+        status: "rejected",
+        reason: { safeErrorCode: "UNSAFE_CACHE_DIRECTORY" },
+      });
+      await cache.installVerifiedArtifact(catalogArtifact);
+      expect(
+        await cache.readLastKnownGoodChannelState({
+          ontologyQueryArtifactChannelName: "stable",
+        }),
+      ).toBeNull();
     } finally {
       await nodeFileSystem.rm(parent, { recursive: true, force: true });
     }
@@ -3239,6 +3395,49 @@ describe("persistent ontology query-artifact cache eviction", () => {
           ontologyQueryArtifactChannelName: "stable",
         }),
       ).toEqual(state);
+    } finally {
+      await nodeFileSystem.rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  test("stops eviction if a retired file cannot be deleted or restored", async () => {
+    const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-restore-");
+    try {
+      const first = await createArtifactFixture("1".repeat(10));
+      const second = await createArtifactFixture("2".repeat(10));
+      const path = getArtifactPath(cacheRoot, first.expectedSha256);
+      const events = [];
+      let failed = false;
+      const cache = await createPersistentOntologyQueryArtifactCache({
+        ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+        ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+        maximumPersistentQueryArtifactCacheByteSize: 10,
+        writeOperationalEvent: (event) => events.push(event),
+        fileSystem: {
+          ...nodeFileSystem,
+          async unlink(target) {
+            if (!failed && basename(target) === basename(path)) {
+              failed = true;
+              throw Object.assign(new Error("unlink failed"), { code: "EIO" });
+            }
+            return nodeFileSystem.unlink(target);
+          },
+          async link(from, to) {
+            if (failed && to === path)
+              throw Object.assign(new Error("restore failed"), { code: "EIO" });
+            return nodeFileSystem.link(from, to);
+          },
+        },
+      });
+      await cache.installVerifiedArtifact(first);
+      await cache.installVerifiedArtifact(second);
+      await nodeFileSystem.utimes(path, 1, 1);
+      await cache.prune({});
+      expect(failed).toBe(true);
+      expect(await cache.readVerifiedArtifact(second)).toEqual(second.bytes);
+      expect(events).toMatchObject([
+        { cacheOutcome: "unknown", safeErrorCode: "CACHE_EVICTION_INCOMPLETE" },
+      ]);
     } finally {
       await nodeFileSystem.rm(parent, { recursive: true, force: true });
     }

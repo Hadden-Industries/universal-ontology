@@ -1055,14 +1055,15 @@ export async function createPersistentOntologyQueryArtifactCache({
       throw createInitializationError("UNSAFE_CACHE_DIRECTORY", error);
     }
 
-    const detachedHeartbeat = await readLeaseHeartbeat(
-      detachedLeaseDirectoryPath,
-    );
-    const detachedLeaseIsStillStale =
-      !detachedHeartbeat ||
-      !isCurrentHeartbeat(detachedHeartbeat, currentWallClockMilliseconds);
-
-    if (!detachedLeaseIsStillStale) {
+    // Detachment irrevocably retires a sweep's move destinations. A publisher
+    // can already have observed the gap, even if a late heartbeat just arrived.
+    const detachedHeartbeat = leaseDirectoryPath.startsWith(sweepPath + sep)
+      ? null
+      : await readLeaseHeartbeat(detachedLeaseDirectoryPath);
+    if (
+      detachedHeartbeat &&
+      isCurrentHeartbeat(detachedHeartbeat, currentWallClockMilliseconds)
+    ) {
       try {
         await fileSystem.rename(detachedLeaseDirectoryPath, leaseDirectoryPath);
       } catch (error) {
@@ -1185,6 +1186,16 @@ export async function createPersistentOntologyQueryArtifactCache({
             (error?.code === "EEXIST" || error?.code === "ENOTEMPTY")
           )
             return null;
+          // Windows also reports EPERM for a nonempty destination. Require
+          // evidence of an admitted peer before treating it as contention.
+          if (
+            admittingSweep &&
+            isWindowsPlatform(platform) &&
+            error?.code === "EPERM"
+          ) {
+            const peer = await findSweepClaims();
+            if (peer && (await readLeaseObservation(peer))?.owner) return null;
+          }
           throw createInitializationError("UNSAFE_CACHE_DIRECTORY", error);
         }
 
@@ -1696,6 +1707,14 @@ export async function createPersistentOntologyQueryArtifactCache({
     }
   }
 
+  /** Remove only our rejected hard link, so a later refetch cannot reactivate it. */
+  async function discardRejectedGeneration(path, linkedFileStats) {
+    const current = await readStatsIfPresent(fileSystem, path);
+    if (current && haveSameFileIdentity(current, linkedFileStats)) {
+      await unlinkIfPresent(fileSystem, path);
+    }
+  }
+
   /** Validate the committed generation before removing any older recovery point. */
   async function pruneChannelStateGenerations({
     ontologyQueryArtifactChannelName,
@@ -1723,15 +1742,7 @@ export async function createPersistentOntologyQueryArtifactCache({
     }
 
     if (!retainedGenerationPaths.has(committedGenerationPath)) {
-      // Discard only the hard link we created. Leaving a rejected generation
-      // here could reactivate it when an absent artifact is later refetched.
-      const current = await readStatsIfPresent(
-        fileSystem,
-        committedGenerationPath,
-      );
-      if (current && haveSameFileIdentity(current, linkedFileStats)) {
-        await fileSystem.unlink(committedGenerationPath);
-      }
+      await discardRejectedGeneration(committedGenerationPath, linkedFileStats);
       throw new Error(
         "The new channel generation could not be verified after installation.",
       );
@@ -1776,18 +1787,16 @@ export async function createPersistentOntologyQueryArtifactCache({
       requireOntologyQueryArtifactChannelName(
         canonicalState.ontologyQueryArtifactChannelName,
       );
+    const references = [
+      canonicalState.ontologyQueryChannelManifestReference.sha256,
+      canonicalState.ontologyQueryCatalogReference.sha256,
+    ];
     await assertStateReferencedArtifactsArePresent(canonicalState, signal);
     return withLease({
       leaseDirectoryPath: channelLeasePath(ontologyQueryArtifactChannelName),
       signal,
       async operation() {
-        await waitForPriorEvictions(
-          [
-            canonicalState.ontologyQueryChannelManifestReference.sha256,
-            canonicalState.ontologyQueryCatalogReference.sha256,
-          ],
-          signal,
-        );
+        await waitForPriorEvictions(references, signal);
         // Revalidate after waiting for the lease so eviction or a corrupting
         // failure cannot create a newly published incomplete state.
         await assertStateReferencedArtifactsArePresent(canonicalState, signal);
@@ -1846,6 +1855,17 @@ export async function createPersistentOntologyQueryArtifactCache({
             throw new Error(
               "Unable to allocate a channel-state generation after repeated races.",
             );
+          }
+          // A delayed writer may have missed a sweep before the link. Once
+          // visible, the generation protects its references against later scans.
+          try {
+            await waitForPriorEvictions(references, signal);
+          } catch (error) {
+            await discardRejectedGeneration(
+              committedGenerationPath,
+              linkedFileStats,
+            );
+            throw error;
           }
         } catch (error) {
           operationError = error;
@@ -2246,6 +2266,7 @@ export async function createPersistentOntologyQueryArtifactCache({
   /** Return bytes no longer present or null if a changed candidate invalidates the sweep order. */
   async function evictUnchangedArtifact(artifact, claims, signal) {
     signal?.throwIfAborted();
+    let restorationFailed = false;
     try {
       const currentStats = await fileSystem.lstat(artifact.path);
       verifyManagedStats({
@@ -2274,14 +2295,15 @@ export async function createPersistentOntologyQueryArtifactCache({
           try {
             await fileSystem.link(retired, artifact.path);
           } catch (restoreError) {
-            if (restoreError?.code !== "EEXIST") throw restoreError;
+            restorationFailed = true;
+            throw restoreError;
           }
         }
         throw error;
       }
       return artifact.stats.size;
     } catch (error) {
-      if (isMissingPathError(error)) {
+      if (!restorationFailed && isMissingPathError(error)) {
         return artifact.stats.size;
       }
 
@@ -2291,10 +2313,10 @@ export async function createPersistentOntologyQueryArtifactCache({
         severity: "warning",
         outcome: "incomplete",
         safeErrorCode: "CACHE_EVICTION_INCOMPLETE",
-        cacheOutcome: "retained",
+        cacheOutcome: restorationFailed ? "unknown" : "retained",
         byteCount: artifact.stats.size,
       });
-      return 0;
+      return restorationFailed ? null : 0;
     }
   }
 
