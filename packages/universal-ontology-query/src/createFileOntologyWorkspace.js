@@ -181,6 +181,8 @@ function startViewWorker(onStop) {
 
 /** File and worker authority for one local operator. A failed open owns only
  * its candidate worker; previously accepted workers continue serving queries.
+ * The startup owner can observe urgent termination separately from the
+ * diagnostic so a replacement workspace waits for the worker slot to clear.
  */
 export async function createFileOntologyWorkspace({
   file,
@@ -191,6 +193,7 @@ export async function createFileOntologyWorkspace({
   format: initialFormat,
   signal,
   reviewedStartupDocument,
+  onStartupWorkerTermination,
 }) {
   const selected = file && resolve(file),
     base = root && resolve(root);
@@ -239,7 +242,10 @@ export async function createFileOntologyWorkspace({
     try {
       const started = startViewWorker((termination) => {
         terminating.set(termination, started);
-        void termination.finally(() => terminating.delete(termination));
+        void termination.then(
+          () => terminating.delete(termination),
+          () => {}, // Unconfirmed disposal must not free a worker slot.
+        );
         for (const [id, v] of views) {
           if (v.worker === started) {
             views.delete(id);
@@ -310,7 +316,8 @@ export async function createFileOntologyWorkspace({
         const termination = candidate.stop({ urgent });
         // A completed refusal has no stalled read to escape. Release its
         // candidate before allowing the next ordinary open to consume capacity.
-        if (!urgent) await termination;
+        if (urgent) options.onStartupWorkerTermination?.(termination);
+        else await termination;
       }
       candidate = undefined;
       loading = false;
@@ -415,7 +422,11 @@ export async function createFileOntologyWorkspace({
     // termination. Return the diagnostic even if a native read is stalled.
     await loadDocument(
       { path: selected },
-      { signal, reviewedDocument: reviewedStartupDocument },
+      {
+        signal,
+        reviewedDocument: reviewedStartupDocument,
+        onStartupWorkerTermination,
+      },
     );
   }
   return workspace;

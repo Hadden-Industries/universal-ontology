@@ -1,4 +1,6 @@
 import { EventEmitter } from "node:events";
+import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
 
 import { jest } from "@jest/globals";
 import { InMemoryTransport } from "@modelcontextprotocol/client";
@@ -216,6 +218,62 @@ describe("Universal Ontology MCP stdio runner", () => {
     expect(
       runtimeDependencies.createUniversalOntologyMcpServerImplementation,
     ).toHaveBeenCalledTimes(2);
+  });
+
+  test("a timed-out document opening keeps its worker slot until termination", async () => {
+    const file = fileURLToPath(
+      new URL(
+        "../../universal-ontology-query/tests/fixtures/direct-ontology/definition-occurrences.ttl",
+        import.meta.url,
+      ),
+    );
+    const { result, stdioHarness, runtimeDependencies } = await startTestRunner(
+      {
+        commandLineArguments: [`--ontology-file=${file}`],
+        platform: process.platform,
+      },
+    );
+    const gate = Promise.withResolvers();
+    const original = Worker.prototype.terminate;
+    const stop = jest
+      .spyOn(Worker.prototype, "terminate")
+      .mockImplementationOnce(function delayTermination() {
+        return gate.promise.then(() => original.call(this));
+      });
+    const posts = jest.spyOn(Worker.prototype, "postMessage");
+    const timers = jest.spyOn(globalThis, "setTimeout");
+    try {
+      const first = stdioHarness.factory();
+      const refused = expect(first).rejects.toMatchObject({
+        errorCode: "QUERY_DEADLINE_EXCEEDED",
+      });
+      // Expire the admitted open before the real worker can answer, and hold
+      // its actual termination separately from delivery of the diagnostic.
+      const deadline = timers.mock.calls.find(([, delay]) => delay === 15000);
+      expect(deadline).toBeDefined();
+      deadline[0]();
+      await refused;
+      expect(stop).toHaveBeenCalledTimes(1);
+      await expect(stdioHarness.factory()).rejects.toMatchObject({
+        errorCode: "QUERY_DEADLINE_EXCEEDED",
+      });
+      expect(
+        posts.mock.calls.filter(([message]) => message.method === "open"),
+      ).toHaveLength(1);
+      gate.resolve();
+      await stop.mock.results[0].value;
+      await expect(stdioHarness.factory()).resolves.toBe(
+        runtimeDependencies.mcpServer,
+      );
+      expect(
+        posts.mock.calls.filter(([message]) => message.method === "open"),
+      ).toHaveLength(2);
+    } finally {
+      gate.resolve();
+      await stop.mock.results[0]?.value;
+      await result.close();
+      jest.restoreAllMocks();
+    }
   });
 
   test("shares one failed opening, then reuses one successful retry", async () => {

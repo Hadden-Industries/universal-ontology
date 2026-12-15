@@ -177,6 +177,7 @@ export async function runUniversalOntologyMcpStdioServer({
   const serverLifecycleAbortController = new AbortController();
   const { signal: serverLifecycleSignal } = serverLifecycleAbortController;
   let ontologyQueryPromise;
+  let startupWorkerTermination;
   let stdioServerHandle;
   let shutdownPromise;
   let lifecycleHandlersRemoved = false;
@@ -209,6 +210,9 @@ export async function runUniversalOntologyMcpStdioServer({
       return createFileOntologyWorkspace({
         ...ontologyQueryArtifactSource,
         signal: serverLifecycleSignal,
+        onStartupWorkerTermination(termination) {
+          startupWorkerTermination = termination;
+        },
       });
     }
 
@@ -267,7 +271,17 @@ export async function runUniversalOntologyMcpStdioServer({
   function getSharedOntologyQuery() {
     serverLifecycleSignal.throwIfAborted();
     ontologyQueryPromise ??= createSharedOntologyQuery().catch((error) => {
-      if (!serverLifecycleSignal.aborted) ontologyQueryPromise = undefined;
+      function allowRetry() {
+        startupWorkerTermination = undefined;
+        if (!serverLifecycleSignal.aborted) ontologyQueryPromise = undefined;
+      }
+      // Urgent diagnostics precede native worker exit. Replay the failure
+      // while disposal is pending so retries cannot accumulate stalled workers.
+      if (startupWorkerTermination) {
+        void startupWorkerTermination.then(allowRetry, () => {});
+      } else {
+        allowRetry();
+      }
       throw error;
     });
     return ontologyQueryPromise;
