@@ -2421,6 +2421,192 @@ describe("persistent ontology query-artifact cache eviction", () => {
     }
   });
 
+  test("a missed heartbeat cannot authorize publication during an outstanding removal", async () => {
+    const { parent, cacheRoot } =
+      await createTemporaryCacheRoot("uo-stale-delete-");
+    try {
+      let offset = 0;
+      const options = {
+        ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+        ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+        maximumPersistentQueryArtifactCacheByteSize: 1,
+        wallClockTime: () => new Date(Date.now() + offset),
+        leaseAcquisitionTimeoutMilliseconds: 0,
+      };
+      const writer = await createPersistentOntologyQueryArtifactCache(options);
+      const { state, manifestArtifact, catalogArtifact } =
+        await createInstalledStateFixture(writer);
+      const catalog = getArtifactPath(
+        cacheRoot,
+        catalogArtifact.expectedSha256,
+      );
+      let promotion;
+      const reader = await createPersistentOntologyQueryArtifactCache({
+        ...options,
+        fileSystem: {
+          ...nodeFileSystem,
+          async unlink(path) {
+            if (path === catalog) {
+              offset = 31000;
+              [promotion] = await Promise.allSettled([
+                writer.installLastKnownGoodChannelState({ state }),
+              ]);
+            }
+            return nodeFileSystem.unlink(path);
+          },
+        },
+      });
+      await reader.prune({
+        protectedArtifactSha256Values: [manifestArtifact.expectedSha256],
+      });
+      expect(promotion).toMatchObject({
+        status: "rejected",
+        reason: { safeErrorCode: "UNSAFE_CACHE_DIRECTORY" },
+      });
+      await writer.installVerifiedArtifact(catalogArtifact);
+      await writer.installLastKnownGoodChannelState({ state });
+      expect(
+        await writer.readLastKnownGoodChannelState({
+          ontologyQueryArtifactChannelName: "stable",
+        }),
+      ).toEqual(state);
+    } finally {
+      await nodeFileSystem.rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  test("a second sweep cannot spend a paused live owner's overage after a clock jump", async () => {
+    const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-clock-");
+    try {
+      const options = {
+        ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+        ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+        maximumPersistentQueryArtifactCacheByteSize: 8,
+      };
+      const peer = await createPersistentOntologyQueryArtifactCache({
+        ...options,
+        wallClockTime: () => new Date(Date.now() + 31000),
+      });
+      const first = await createArtifactFixture("1234567");
+      const second = await createArtifactFixture("12345678");
+      await peer.installVerifiedArtifact(first);
+      await peer.installVerifiedArtifact(second);
+      let paused = false;
+      const reader = await createPersistentOntologyQueryArtifactCache({
+        ...options,
+        fileSystem: {
+          ...nodeFileSystem,
+          async link(from, to) {
+            if (to.endsWith(".pending") && !paused) {
+              paused = true;
+              await peer.prune({
+                protectedArtifactSha256Values: [first.expectedSha256],
+              });
+            }
+            return nodeFileSystem.link(from, to);
+          },
+        },
+      });
+      await reader.prune({
+        protectedArtifactSha256Values: [second.expectedSha256],
+      });
+      expect(paused).toBe(true);
+      expect(await peer.readVerifiedArtifact(second)).toEqual(second.bytes);
+      expect(await peer.readVerifiedArtifact(first)).toBeNull();
+    } finally {
+      await nodeFileSystem.rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  test("a population owner vetoes a proposed removal before using a cache hit", async () => {
+    const { parent, cacheRoot } =
+      await createTemporaryCacheRoot("uo-race-hit-");
+    try {
+      const options = {
+        ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+        ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+        maximumPersistentQueryArtifactCacheByteSize: 1,
+      };
+      const peer = await createPersistentOntologyQueryArtifactCache(options);
+      const artifact = await createArtifactFixture("cached index");
+      await peer.installVerifiedArtifact(artifact);
+      let hit;
+      const reader = await createPersistentOntologyQueryArtifactCache({
+        ...options,
+        fileSystem: {
+          ...nodeFileSystem,
+          async rename(from, to) {
+            if (from.endsWith(".pending") && to.endsWith(".active")) {
+              hit = await peer.withArtifactPopulationLease({
+                expectedSha256: artifact.expectedSha256,
+                async operation() {
+                  await expect(
+                    nodeFileSystem.lstat(from),
+                  ).rejects.toMatchObject({ code: "ENOENT" });
+                  return peer.readVerifiedArtifact(artifact);
+                },
+              });
+            }
+            return nodeFileSystem.rename(from, to);
+          },
+        },
+      });
+      await reader.prune({});
+      expect(hit).toEqual(artifact.bytes);
+      expect(await peer.readVerifiedArtifact(artifact)).toEqual(artifact.bytes);
+    } finally {
+      await nodeFileSystem.rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  test("honors cancellation while deferring eviction to a busy channel writer", async () => {
+    const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-defer-");
+    try {
+      const options = {
+        ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+        ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+        maximumPersistentQueryArtifactCacheByteSize: 1,
+      };
+      const controller = new AbortController();
+      const reader = await createPersistentOntologyQueryArtifactCache({
+        ...options,
+        fileSystem: {
+          ...nodeFileSystem,
+          async lstat(path) {
+            const stats = await nodeFileSystem.lstat(path);
+            if (path.endsWith(join("stable.lease", "owner.json")))
+              controller.abort();
+            return stats;
+          },
+        },
+      });
+      let result;
+      const writer = await createPersistentOntologyQueryArtifactCache({
+        ...options,
+        fileSystem: {
+          ...nodeFileSystem,
+          async link(from, to) {
+            if (basename(to) === "state-0000000000000001.json") {
+              [result] = await Promise.allSettled([
+                reader.prune({ signal: controller.signal }),
+              ]);
+            }
+            return nodeFileSystem.link(from, to);
+          },
+        },
+      });
+      const { state } = await createInstalledStateFixture(writer);
+      await writer.installLastKnownGoodChannelState({ state });
+      expect(controller.signal.aborted).toBe(true);
+      expect(result).toEqual({
+        status: "rejected",
+        reason: controller.signal.reason,
+      });
+    } finally {
+      await nodeFileSystem.rm(parent, { recursive: true, force: true });
+    }
+  });
+
   test("a publisher can veto a proposed eviction without waiting for the sweep", async () => {
     const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-veto-");
     try {

@@ -878,6 +878,10 @@ export async function createPersistentOntologyQueryArtifactCache({
     "locks",
     "channels",
   );
+  // One owner accounts for the shared byte budget, independent of population
+  // and publication. Its temporary claims leave with the sweep lease.
+  const sweepPath = join(artifactLeaseParentDirectoryPath, "eviction.lease");
+  const sweepOwnerPath = join(sweepPath, LEASE_OWNER_FILE_NAME);
   await runNoClobberHardLinkCapabilityProbe({
     temporaryDirectoryPath,
     fileSystem,
@@ -1013,6 +1017,22 @@ export async function createPersistentOntologyQueryArtifactCache({
     }
   }
 
+  /** A delayed heartbeat cannot revoke a local process's outstanding filesystem calls. */
+  async function hasRunningLeaseOwner(path) {
+    const observation = await readLeaseObservation(path);
+    const pid = observation?.owner?.ownerProcessId;
+    if (!pid) return false;
+    if (pid === process.pid) return true;
+    try {
+      // Signal zero checks existence without delivering a signal. Permission
+      // errors and PID reuse conservatively defer stale-owner recovery.
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      return error?.code !== "ESRCH";
+    }
+  }
+
   async function tryReclaimStaleLease(leaseDirectoryPath) {
     const heartbeat = await inspectLeaseHeartbeat(leaseDirectoryPath);
 
@@ -1026,6 +1046,11 @@ export async function createPersistentOntologyQueryArtifactCache({
     if (isCurrentHeartbeat(heartbeat, currentWallClockMilliseconds)) {
       return false;
     }
+    if (
+      leaseDirectoryPath === sweepPath &&
+      (await hasRunningLeaseOwner(leaseDirectoryPath))
+    )
+      return false;
 
     const detachedLeaseDirectoryPath = `${leaseDirectoryPath}.stale-${requireRandomIdentifier(randomIdentifier)}`;
     assertContainedPath(repositoryRootPath, detachedLeaseDirectoryPath);
@@ -1286,7 +1311,7 @@ export async function createPersistentOntologyQueryArtifactCache({
     let operationError;
 
     try {
-      result = await operation();
+      result = await operation(ownerToken);
     } catch (error) {
       operationError = error;
     } finally {
@@ -1707,7 +1732,13 @@ export async function createPersistentOntologyQueryArtifactCache({
       leaseDirectoryPath: channelLeasePath(ontologyQueryArtifactChannelName),
       signal,
       async operation() {
-        await waitForPriorEvictions(canonicalState, signal);
+        await waitForPriorEvictions(
+          [
+            canonicalState.ontologyQueryChannelManifestReference.sha256,
+            canonicalState.ontologyQueryCatalogReference.sha256,
+          ],
+          signal,
+        );
         // Revalidate after waiting for the lease so eviction or a corrupting
         // failure cannot create a newly published incomplete state.
         await assertStateReferencedArtifactsArePresent(canonicalState, signal);
@@ -1795,17 +1826,18 @@ export async function createPersistentOntologyQueryArtifactCache({
     return join(artifactLeaseParentDirectoryPath, `${expectedSha256}.lease`);
   }
 
-  // One owner accounts for the shared byte budget, independent of population
-  // and publication. Its temporary claims leave with the sweep lease.
-  const sweepPath = join(artifactLeaseParentDirectoryPath, "eviction.lease");
-  const sweepOwnerPath = join(sweepPath, LEASE_OWNER_FILE_NAME);
-
   function withArtifactPopulationLease({ expectedSha256, signal, operation }) {
     requireSha256(expectedSha256, "expectedSha256");
+    if (typeof operation !== "function")
+      throw new TypeError("operation must be a function.");
     return withLease({
       leaseDirectoryPath: artifactLeasePath(expectedSha256),
       signal,
-      operation,
+      async operation() {
+        await waitForPriorEvictions([expectedSha256], signal);
+        signal?.throwIfAborted();
+        return operation();
+      },
     });
   }
 
@@ -1925,18 +1957,25 @@ export async function createPersistentOntologyQueryArtifactCache({
     }
   }
 
-  /** Under a channel lease, veto provisional claims and wait only for a removal already in progress. */
-  async function waitForPriorEvictions(state, signal) {
+  /** Under a publication or population lease, veto proposals and wait for any active removal. */
+  async function waitForPriorEvictions(digests, signal) {
     try {
-      if (!(await hasLiveLease(sweepPath))) return;
+      const sweep = await readLeaseObservation(sweepPath);
+      if (!sweep?.owner) return;
+      const claims = join(sweepPath, sweep.owner.ownerToken);
+      const directory = await readStatsIfPresent(fileSystem, claims);
+      if (!directory) return;
+      verifyManagedStats({
+        stats: directory,
+        expectedType: "directory",
+        platform,
+        effectiveUserId,
+      });
       const deadline =
         monotonicTimeMilliseconds() + leaseAcquisitionTimeoutMilliseconds;
-      for (const digest of [
-        state.ontologyQueryChannelManifestReference.sha256,
-        state.ontologyQueryCatalogReference.sha256,
-      ]) {
-        const proposed = join(sweepPath, `${digest}.pending`);
-        const active = join(sweepPath, `${digest}.active`);
+      for (const digest of digests) {
+        const proposed = join(claims, `${digest}.pending`);
+        const active = join(claims, `${digest}.active`);
         const claim = await readStatsIfPresent(fileSystem, proposed);
         if (claim) {
           const owner = await readStatsIfPresent(fileSystem, sweepOwnerPath);
@@ -1966,20 +2005,28 @@ export async function createPersistentOntologyQueryArtifactCache({
 
   async function hasLiveLease(path) {
     const heartbeat = await inspectLeaseHeartbeat(path);
-    return (
-      heartbeat &&
+    if (!heartbeat) return false;
+    if (
       isCurrentHeartbeat(
         heartbeat,
         requireWallClockDate(wallClockTime).getTime(),
       )
-    );
+    )
+      return true;
+    try {
+      return await hasRunningLeaseOwner(path);
+    } catch (error) {
+      throw createInitializationError("UNSAFE_CACHE_DIRECTORY", error);
+    }
   }
 
   /** A publisher that took its channel first has priority over best-effort deletion. */
   async function hasChannelWriter(signal) {
     for (const channel of ONTOLOGY_QUERY_ARTIFACT_CHANNEL_NAME_VALUES) {
       signal?.throwIfAborted();
-      if (await hasLiveLease(channelLeasePath(channel))) return true;
+      const busy = await hasLiveLease(channelLeasePath(channel));
+      signal?.throwIfAborted();
+      if (busy) return true;
     }
     return false;
   }
@@ -2029,13 +2076,16 @@ export async function createPersistentOntologyQueryArtifactCache({
     )
       return;
 
-    if (await hasChannelWriter(signal)) return;
+    const busy = await hasChannelWriter(signal);
+    signal?.throwIfAborted();
+    if (busy) return;
     try {
       await withLease({
         leaseDirectoryPath: sweepPath,
         signal,
         deferIfBusy: true,
-        operation: () => evictOverBudgetArtifacts(callerProtected, signal),
+        operation: (ownerToken) =>
+          evictOverBudgetArtifacts(callerProtected, signal, ownerToken),
       });
     } catch (error) {
       signal?.throwIfAborted();
@@ -2047,7 +2097,13 @@ export async function createPersistentOntologyQueryArtifactCache({
   }
 
   /** Recount after admission. A preceding owner may already have removed the excess. */
-  async function evictOverBudgetArtifacts(callerProtected, signal) {
+  async function evictOverBudgetArtifacts(callerProtected, signal, ownerToken) {
+    // A replacement owner gets a different directory. A suspended predecessor
+    // cannot link, activate or remove claims in that successor's namespace.
+    const claims = join(sweepPath, ownerToken);
+    await fileSystem.mkdir(claims, { mode: 0o700 });
+    const sweep = await readLeaseObservation(sweepPath);
+    if (sweep?.owner?.ownerToken !== ownerToken) return;
     const artifactFiles = await listCanonicalArtifactFiles();
     let remainingBytes = artifactFiles.reduce(
       (sum, file) => sum + file.stats.size,
@@ -2076,7 +2132,7 @@ export async function createPersistentOntologyQueryArtifactCache({
         signal?.throwIfAborted();
         await fileSystem.link(
           sweepOwnerPath,
-          join(sweepPath, `${expectedSha256}.pending`),
+          join(claims, `${expectedSha256}.pending`),
         );
       }
       if (await hasChannelWriter(signal)) return;
@@ -2092,9 +2148,9 @@ export async function createPersistentOntologyQueryArtifactCache({
           (await hasLiveLease(artifactLeasePath(digest)))
         )
           return;
-        const active = join(sweepPath, `${digest}.active`);
+        const active = join(claims, `${digest}.active`);
         try {
-          await fileSystem.rename(join(sweepPath, `${digest}.pending`), active);
+          await fileSystem.rename(join(claims, `${digest}.pending`), active);
         } catch (error) {
           if (isMissingPathError(error)) return; // A publisher vetoed this claim.
           throw error;
