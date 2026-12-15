@@ -2265,7 +2265,7 @@ describe("persistent ontology query-artifact cache eviction", () => {
           ...options,
           fileSystem: {
             ...nodeFileSystem,
-            async unlink(path) {
+            async rename(path, to) {
               if (path === oldest) {
                 if (reorder) {
                   const next = getArtifactPath(
@@ -2277,7 +2277,7 @@ describe("persistent ontology query-artifact cache eviction", () => {
                 await second.prune({});
                 overlapped = true;
               }
-              return nodeFileSystem.unlink(path);
+              return nodeFileSystem.rename(path, to);
             },
           },
         });
@@ -2339,16 +2339,18 @@ describe("persistent ontology query-artifact cache eviction", () => {
     try {
       const denied = Object.assign(new Error(cacheRoot), { code: "EACCES" });
       let deleted = false;
+      let offset = 0;
       const artifact = await createArtifactFixture("unused index");
       const target = getArtifactPath(cacheRoot, artifact.expectedSha256);
       const cache = await createPersistentOntologyQueryArtifactCache({
         ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
         ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
         maximumPersistentQueryArtifactCacheByteSize: 1,
+        wallClockTime: () => new Date(Date.now() + offset),
         fileSystem: {
           ...nodeFileSystem,
-          async unlink(path) {
-            await nodeFileSystem.unlink(path);
+          async rename(path, to) {
+            await nodeFileSystem.rename(path, to);
             if (target === path) deleted = true;
           },
           async lstat(path) {
@@ -2364,10 +2366,61 @@ describe("persistent ontology query-artifact cache eviction", () => {
         message: expect.not.stringContaining(cacheRoot),
       });
       expect(deleted).toBe(true);
+      deleted = false;
+      offset = 31000;
+      const next = await createArtifactFixture("unused after recovery");
+      await cache.installVerifiedArtifact(next);
+      await cache.prune({});
+      expect(await cache.readVerifiedArtifact(next)).toBeNull();
     } finally {
       await nodeFileSystem.rm(parent, { recursive: true, force: true });
     }
   });
+
+  test.each(["ENOTEMPTY", "EEXIST", "EIO"])(
+    "classifies sweep admission %s by its cause",
+    async (code) => {
+      const { parent, cacheRoot } =
+        await createTemporaryCacheRoot("uo-collision-");
+      try {
+        let attempted = false;
+        const error = Object.assign(new Error("admission"), { code });
+        const cache = await createPersistentOntologyQueryArtifactCache({
+          ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+          ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+          maximumPersistentQueryArtifactCacheByteSize: 1,
+          fileSystem: {
+            ...nodeFileSystem,
+            async rename(from, to) {
+              if (basename(to) === "eviction.lease") {
+                attempted = true;
+                if (code === "EIO") {
+                  await nodeFileSystem.mkdir(to, { mode: 0o700 });
+                  await nodeFileSystem.mkdir(join(to, "peer"), { mode: 0o700 });
+                }
+                throw error;
+              }
+              return nodeFileSystem.rename(from, to);
+            },
+          },
+        });
+        const artifact = await createArtifactFixture("occupied");
+        await cache.installVerifiedArtifact(artifact);
+        if (code === "EIO")
+          await expect(cache.prune({})).rejects.toMatchObject({
+            safeErrorCode: "UNSAFE_CACHE_DIRECTORY",
+            cause: error,
+          });
+        else await expect(cache.prune({})).resolves.toBeUndefined();
+        expect(attempted).toBe(true);
+        expect(await cache.readVerifiedArtifact(artifact)).toEqual(
+          artifact.bytes,
+        );
+      } finally {
+        await nodeFileSystem.rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
 
   test("maintenance leaves retained references available for concurrent publication", async () => {
     const { parent, cacheRoot } =
@@ -2420,6 +2473,44 @@ describe("persistent ontology query-artifact cache eviction", () => {
       await nodeFileSystem.rm(parent, { recursive: true, force: true });
     }
   });
+
+  test.each(["channel", "population"])(
+    "an expired %s lease with a reused PID cannot stall eviction",
+    async (kind) => {
+      const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-pid-");
+      try {
+        const cache = await createPersistentOntologyQueryArtifactCache({
+          ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+          ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+          maximumPersistentQueryArtifactCacheByteSize: 1,
+        });
+        const artifact = await createArtifactFixture("unused index");
+        await cache.installVerifiedArtifact(artifact);
+        const locks = join(getRepositoryRootPath(cacheRoot), "locks");
+        const lease =
+          kind === "channel"
+            ? join(locks, "channels", "development.lease")
+            : join(locks, "artifacts", `${artifact.expectedSha256}.lease`);
+        await nodeFileSystem.mkdir(lease, { mode: 0o700 });
+        const owner = join(lease, "owner.json");
+        await nodeFileSystem.writeFile(
+          owner,
+          JSON.stringify({
+            leaseOwnerKind: "universal_ontology_query_cache_lease_owner",
+            leaseOwnerFormatVersion: 1,
+            ownerProcessId: process.pid,
+            ownerToken: "prior-process",
+          }),
+          { mode: 0o600 },
+        );
+        await nodeFileSystem.utimes(owner, 1, 1);
+        await cache.prune({});
+        expect(await cache.readVerifiedArtifact(artifact)).toBeNull();
+      } finally {
+        await nodeFileSystem.rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
 
   test("recovers a stopped sweep when a container reuses the owner's PID", async () => {
     const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-restart-");
@@ -2586,7 +2677,7 @@ describe("persistent ontology query-artifact cache eviction", () => {
     }
   });
 
-  test("a missed heartbeat cannot authorize publication during an outstanding removal", async () => {
+  test("expired removal cannot resume against a catalog published after recovery", async () => {
     const { parent, cacheRoot } =
       await createTemporaryCacheRoot("uo-stale-delete-");
     try {
@@ -2610,26 +2701,27 @@ describe("persistent ontology query-artifact cache eviction", () => {
         ...options,
         fileSystem: {
           ...nodeFileSystem,
-          async unlink(path) {
+          async rename(path, to) {
             if (path === catalog) {
               offset = 31000;
               [promotion] = await Promise.allSettled([
                 writer.installLastKnownGoodChannelState({ state }),
               ]);
             }
-            return nodeFileSystem.unlink(path);
+            return nodeFileSystem.rename(path, to);
           },
         },
       });
-      await reader.prune({
-        protectedArtifactSha256Values: [manifestArtifact.expectedSha256],
-      });
-      expect(promotion).toMatchObject({
-        status: "rejected",
-        reason: { safeErrorCode: "UNSAFE_CACHE_DIRECTORY" },
-      });
-      await writer.installVerifiedArtifact(catalogArtifact);
-      await writer.installLastKnownGoodChannelState({ state });
+      await expect(
+        reader.prune({
+          protectedArtifactSha256Values: [manifestArtifact.expectedSha256],
+        }),
+      ).rejects.toMatchObject({ safeErrorCode: "UNSAFE_CACHE_DIRECTORY" });
+      expect(promotion).toMatchObject({ status: "fulfilled" });
+      // No repopulation or second publication may mask a late removal.
+      expect(await writer.readVerifiedArtifact(catalogArtifact)).toEqual(
+        catalogArtifact.bytes,
+      );
       expect(
         await writer.readLastKnownGoodChannelState({
           ontologyQueryArtifactChannelName: "stable",
@@ -2640,7 +2732,7 @@ describe("persistent ontology query-artifact cache eviction", () => {
     }
   });
 
-  test("a second sweep cannot spend a paused live owner's overage after a clock jump", async () => {
+  test("only the new sweep can spend the overage after detaching a paused owner", async () => {
     const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-clock-");
     try {
       const options = {
@@ -2672,12 +2764,14 @@ describe("persistent ontology query-artifact cache eviction", () => {
           },
         },
       });
-      await reader.prune({
-        protectedArtifactSha256Values: [second.expectedSha256],
-      });
+      await expect(
+        reader.prune({
+          protectedArtifactSha256Values: [second.expectedSha256],
+        }),
+      ).rejects.toMatchObject({ safeErrorCode: "UNSAFE_CACHE_DIRECTORY" });
       expect(paused).toBe(true);
-      expect(await peer.readVerifiedArtifact(second)).toEqual(second.bytes);
-      expect(await peer.readVerifiedArtifact(first)).toBeNull();
+      expect(await peer.readVerifiedArtifact(first)).toEqual(first.bytes);
+      expect(await peer.readVerifiedArtifact(second)).toBeNull();
     } finally {
       await nodeFileSystem.rm(parent, { recursive: true, force: true });
     }
@@ -2848,12 +2942,12 @@ describe("persistent ontology query-artifact cache eviction", () => {
         ...options,
         fileSystem: {
           ...nodeFileSystem,
-          async unlink(path) {
+          async rename(path, to) {
             if (path === catalog) {
               entered.resolve();
               await resume.promise;
             }
-            return nodeFileSystem.unlink(path);
+            return nodeFileSystem.rename(path, to);
           },
         },
       });
@@ -2903,12 +2997,12 @@ describe("persistent ontology query-artifact cache eviction", () => {
         ...options,
         fileSystem: {
           ...nodeFileSystem,
-          async unlink(target) {
+          async rename(target, to) {
             if (path === target) {
               entered.resolve();
               await resume.promise;
             }
-            return nodeFileSystem.unlink(target);
+            return nodeFileSystem.rename(target, to);
           },
         },
       });

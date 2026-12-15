@@ -881,9 +881,6 @@ export async function createPersistentOntologyQueryArtifactCache({
   // One owner accounts for the shared byte budget, independent of population
   // and publication. Its temporary claims leave with the sweep lease.
   const sweepPath = join(artifactLeaseParentDirectoryPath, "eviction.lease");
-  // A persistent container volume can outlive PID 1. Include the process
-  // start instant in the otherwise opaque sweep token to distinguish restarts.
-  const sweepIncarnation = `s${Math.trunc(performance.timeOrigin)}-`;
   await runNoClobberHardLinkCapabilityProbe({
     temporaryDirectoryPath,
     fileSystem,
@@ -1019,27 +1016,6 @@ export async function createPersistentOntologyQueryArtifactCache({
     }
   }
 
-  /** A delayed heartbeat cannot revoke a local process's outstanding filesystem calls. */
-  async function hasRunningLeaseOwner(path) {
-    const observation = await readLeaseObservation(path);
-    const pid = observation?.owner?.ownerProcessId;
-    if (!pid) return false;
-    if (pid === process.pid) {
-      return (
-        !path.startsWith(sweepPath + sep) ||
-        observation.owner.ownerToken.startsWith(sweepIncarnation)
-      );
-    }
-    try {
-      // Signal zero checks existence without delivering a signal. Permission
-      // errors and PID reuse conservatively defer stale-owner recovery.
-      process.kill(pid, 0);
-      return true;
-    } catch (error) {
-      return error?.code !== "ESRCH";
-    }
-  }
-
   /** The shared sweep name is only an admission slot. Detach the observed token, never its successor. */
   function detachedLeasePath(path, reason) {
     const base = path.startsWith(sweepPath + sep) ? sweepPath : path;
@@ -1059,11 +1035,6 @@ export async function createPersistentOntologyQueryArtifactCache({
     if (isCurrentHeartbeat(heartbeat, currentWallClockMilliseconds)) {
       return false;
     }
-    if (
-      leaseDirectoryPath.startsWith(sweepPath + sep) &&
-      (await hasRunningLeaseOwner(leaseDirectoryPath))
-    )
-      return false;
 
     const detachedLeaseDirectoryPath = detachedLeasePath(
       leaseDirectoryPath,
@@ -1143,7 +1114,7 @@ export async function createPersistentOntologyQueryArtifactCache({
         if (!(await removeEmptySweepSlot())) return null;
       }
       const ownerToken = sweeping
-        ? `${sweepIncarnation}${randomUUID()}`
+        ? randomUUID()
         : requireRandomIdentifier(randomIdentifier);
       // Stage the entire sweep privately. If another owner wins admission,
       // cleanup must never use the shared name that now belongs to the winner.
@@ -1209,7 +1180,11 @@ export async function createPersistentOntologyQueryArtifactCache({
           }
 
           signal?.throwIfAborted();
-          if (admittingSweep && (await findSweepClaims())) return null;
+          if (
+            admittingSweep &&
+            (error?.code === "EEXIST" || error?.code === "ENOTEMPTY")
+          )
+            return null;
           throw createInitializationError("UNSAFE_CACHE_DIRECTORY", error);
         }
 
@@ -2086,7 +2061,13 @@ export async function createPersistentOntologyQueryArtifactCache({
         }
         while (await readStatsIfPresent(fileSystem, active)) {
           signal?.throwIfAborted();
-          if (!(await hasLiveLease(claims))) break;
+          // A heartbeat alone cannot fence a delayed owner on another host.
+          // Detachment makes the destination of any outstanding move disappear.
+          if (
+            (await tryReclaimStaleLease(claims)) &&
+            !(await readStatsIfPresent(fileSystem, active))
+          )
+            break;
           if (monotonicTimeMilliseconds() >= deadline) {
             throw new Error(
               "Timed out waiting for an active artifact removal.",
@@ -2106,18 +2087,10 @@ export async function createPersistentOntologyQueryArtifactCache({
   async function hasLiveLease(path) {
     const heartbeat = await inspectLeaseHeartbeat(path);
     if (!heartbeat) return false;
-    if (
-      isCurrentHeartbeat(
-        heartbeat,
-        requireWallClockDate(wallClockTime).getTime(),
-      )
-    )
-      return true;
-    try {
-      return await hasRunningLeaseOwner(path);
-    } catch (error) {
-      throw createInitializationError("UNSAFE_CACHE_DIRECTORY", error);
-    }
+    return isCurrentHeartbeat(
+      heartbeat,
+      requireWallClockDate(wallClockTime).getTime(),
+    );
   }
 
   /** A publisher that took its channel first has priority over best-effort deletion. */
@@ -2256,7 +2229,11 @@ export async function createPersistentOntologyQueryArtifactCache({
           throw error;
         }
         try {
-          const removed = await evictUnchangedArtifact(artifact, signal);
+          const removed = await evictUnchangedArtifact(
+            artifact,
+            claims,
+            signal,
+          );
           if (removed === null) return;
           remainingBytes -= removed;
         } finally {
@@ -2267,7 +2244,7 @@ export async function createPersistentOntologyQueryArtifactCache({
   }
 
   /** Return bytes no longer present or null if a changed candidate invalidates the sweep order. */
-  async function evictUnchangedArtifact(artifact, signal) {
+  async function evictUnchangedArtifact(artifact, claims, signal) {
     signal?.throwIfAborted();
     try {
       const currentStats = await fileSystem.lstat(artifact.path);
@@ -2285,14 +2262,30 @@ export async function createPersistentOntologyQueryArtifactCache({
         return null;
       }
 
-      await fileSystem.unlink(artifact.path);
+      // Move into this owner's directory before deleting. If recovery has
+      // detached it, even a stalled move can no longer remove the canonical file.
+      const retired = join(claims, `${artifact.expectedSha256}.json`);
+      await fileSystem.rename(artifact.path, retired);
+      try {
+        await fileSystem.unlink(retired);
+      } catch (error) {
+        // Reinstall only into a free name. Never overwrite a concurrent fill.
+        if (!isMissingPathError(error)) {
+          try {
+            await fileSystem.link(retired, artifact.path);
+          } catch (restoreError) {
+            if (restoreError?.code !== "EEXIST") throw restoreError;
+          }
+        }
+        throw error;
+      }
       return artifact.stats.size;
     } catch (error) {
       if (isMissingPathError(error)) {
         return artifact.stats.size;
       }
 
-      // Never hold the digest lease open for an asynchronous diagnostics sink.
+      // Never hold the sweep open for an asynchronous diagnostics sink.
       void writeCacheOperationalEvent({
         eventName: "ontology_query_artifact_cache_eviction_failed",
         severity: "warning",

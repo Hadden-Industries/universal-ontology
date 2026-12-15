@@ -403,9 +403,42 @@ describe("persistent HTTP ontology query-artifact repository", () => {
     }
   });
 
+  test("a reader arriving during snapshot acceptance joins the first successful initialization", async () => {
+    const fixture = await createRepositoryFixture();
+    const joiner = Promise.withResolvers();
+    let launched = false;
+    try {
+      const { repository } = await fixture.createRepositoryInstance({
+        decoratePersistentCache: (cache) => ({
+          ...cache,
+          async prune() {
+            throw new Error("pruning failed");
+          },
+        }),
+        async writeOperationalEvent() {
+          if (launched) return;
+          launched = true;
+          for (let turn = 0; turn < 4; turn += 1) await Promise.resolve();
+          joiner.resolve(repository.readOntologyQueryCatalog());
+        },
+      });
+      await expect(
+        Promise.all([repository.readOntologyQueryCatalog(), joiner.promise]),
+      ).resolves.toEqual([fixture.catalogBytes, fixture.catalogBytes]);
+      expect(
+        fixture.httpFixture.requestRecords.filter(({ requestTarget }) =>
+          requestTarget.endsWith("/stable.json"),
+        ),
+      ).toHaveLength(1);
+    } finally {
+      await fixture.close();
+    }
+  });
+
   test.each([
     ["catalog", 1],
     ["catalog", 4],
+    ["catalog", 5],
     ["index", 1],
   ])(
     "honors cancellation as the %s warning yields %i times",

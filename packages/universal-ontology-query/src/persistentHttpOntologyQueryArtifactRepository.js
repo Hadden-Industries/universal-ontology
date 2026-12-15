@@ -223,6 +223,7 @@ export function createPersistentHttpOntologyQueryArtifactRepository({
   const channelManifestRelativePath = `channels/${parsedChannelName}.json`;
   parseOntologyQueryChannelManifestRelativePath(channelManifestRelativePath);
   let pinnedCatalogSnapshot;
+  let deliveringCatalog;
   const runSharedCatalogInitialization = createWaiterAwareSharedOperation();
   const runSharedArtifactPopulation = createWaiterAwareSharedOperation();
 
@@ -531,29 +532,35 @@ export function createPersistentHttpOntologyQueryArtifactRepository({
     }
   }
 
-  function loadCatalogSnapshot(signal) {
+  /** Keep completed work joinable until a live reader accepts its public result. */
+  async function loadCatalogSnapshot(signal, select) {
     signal?.throwIfAborted();
 
-    if (pinnedCatalogSnapshot) {
-      return Promise.resolve(pinnedCatalogSnapshot);
-    }
-
-    return runSharedCatalogInitialization({
-      operationKey: parsedChannelName,
-      signal,
-      executeOperation: ({ signal: sharedSignal }) =>
-        initializeCatalogSnapshot(sharedSignal),
-    }).then((snapshot) => {
-      // Only a waiter accepting the result can pin it. All waiters may have
-      // cancelled between initialization and delivery of the shared promise.
+    if (pinnedCatalogSnapshot) return select(pinnedCatalogSnapshot);
+    if (deliveringCatalog?.signal.aborted) deliveringCatalog = undefined;
+    const delivery =
+      deliveringCatalog ??
+      (await runSharedCatalogInitialization({
+        operationKey: parsedChannelName,
+        signal,
+        async executeOperation({ signal: sharedSignal }) {
+          const snapshot = await initializeCatalogSnapshot(sharedSignal);
+          sharedSignal.throwIfAborted();
+          deliveringCatalog = { snapshot, signal: sharedSignal };
+          return deliveringCatalog;
+        },
+      }));
+    try {
       signal?.throwIfAborted();
-      pinnedCatalogSnapshot ??= snapshot;
-      return pinnedCatalogSnapshot;
-    });
+      pinnedCatalogSnapshot ??= delivery.snapshot;
+      return select(pinnedCatalogSnapshot);
+    } finally {
+      if (deliveringCatalog === delivery) deliveringCatalog = undefined;
+    }
   }
 
-  async function readOntologyQueryCatalog({ signal } = {}) {
-    return (await loadCatalogSnapshot(signal)).catalogBytes;
+  function readOntologyQueryCatalog({ signal } = {}) {
+    return loadCatalogSnapshot(signal, (snapshot) => snapshot.catalogBytes);
   }
 
   async function readOntologyReleaseQueryIndex({ relativePath, signal }) {
@@ -569,7 +576,11 @@ export function createPersistentHttpOntologyQueryArtifactRepository({
       });
     }
 
-    const catalogSnapshot = await loadCatalogSnapshot(signal);
+    const catalogSnapshot = await loadCatalogSnapshot(
+      signal,
+      (snapshot) => snapshot,
+    );
+    signal?.throwIfAborted();
     const catalogRelease = catalogSnapshot.catalog.releases.find(
       (release) => release.queryIndexRelativePath === relativePath,
     );
