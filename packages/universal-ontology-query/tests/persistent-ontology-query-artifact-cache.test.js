@@ -2103,6 +2103,103 @@ describe("persistent ontology query-artifact cache eviction", () => {
     }
   });
 
+  test("overlapping sweeps do not charge the same overage to two different indexes", async () => {
+    const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-sweeps-");
+    try {
+      const options = {
+        ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+        ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+        maximumPersistentQueryArtifactCacheByteSize: 20,
+      };
+      const second = await createPersistentOntologyQueryArtifactCache(options);
+      const artifacts = [];
+      for (const digit of ["1", "2", "3"]) {
+        const artifact = await createArtifactFixture(digit.repeat(10));
+        artifacts.push(artifact);
+        await second.installVerifiedArtifact(artifact);
+        const path = getArtifactPath(cacheRoot, artifact.expectedSha256);
+        await nodeFileSystem.utimes(path, Number(digit), Number(digit));
+      }
+      const oldest = getArtifactPath(cacheRoot, artifacts[0].expectedSha256);
+      let overlapped = false;
+      const first = await createPersistentOntologyQueryArtifactCache({
+        ...options,
+        fileSystem: {
+          ...nodeFileSystem,
+          async unlink(path) {
+            if (path === oldest) {
+              await second.prune({});
+              overlapped = true;
+            }
+            return nodeFileSystem.unlink(path);
+          },
+        },
+      });
+      await first.prune({});
+      expect(overlapped).toBe(true);
+      expect(await second.readVerifiedArtifact(artifacts[0])).toBeNull();
+      for (const artifact of artifacts.slice(1)) {
+        expect(await second.readVerifiedArtifact(artifact)).toEqual(
+          artifact.bytes,
+        );
+      }
+    } finally {
+      await nodeFileSystem.rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  test("maintenance leaves retained references available for concurrent publication", async () => {
+    const { parent, cacheRoot } =
+      await createTemporaryCacheRoot("uo-retained-");
+    try {
+      const options = {
+        ontologyQueryArtifactCacheDirectoryPath: cacheRoot,
+        ontologyQueryArtifactBaseUrlSha256: BASE_URL_SHA_256,
+        maximumPersistentQueryArtifactCacheByteSize: 1,
+        leaseAcquisitionTimeoutMilliseconds: 0,
+      };
+      const writer = await createPersistentOntologyQueryArtifactCache(options);
+      const { state, manifestArtifact, catalogArtifact } =
+        await createInstalledStateFixture(writer);
+      await writer.installLastKnownGoodChannelState({ state });
+      const extra = await createArtifactFixture("unused index");
+      await writer.installVerifiedArtifact(extra);
+      for (const artifact of [manifestArtifact, catalogArtifact]) {
+        await nodeFileSystem.utimes(
+          getArtifactPath(cacheRoot, artifact.expectedSha256),
+          1,
+          1,
+        );
+      }
+      let scans = 0;
+      const reader = await createPersistentOntologyQueryArtifactCache({
+        ...options,
+        fileSystem: {
+          ...nodeFileSystem,
+          async readdir(path, ...args) {
+            if (basename(path) === "development") {
+              scans += 1;
+              if (scans === 2)
+                await writer.installLastKnownGoodChannelState({ state });
+            }
+            return nodeFileSystem.readdir(path, ...args);
+          },
+        },
+      });
+      scans = 0;
+      await reader.prune({});
+      expect(scans).toBeGreaterThanOrEqual(2);
+      expect(await writer.readVerifiedArtifact(extra)).toBeNull();
+      expect(
+        await writer.readLastKnownGoodChannelState({
+          ontologyQueryArtifactChannelName: "stable",
+        }),
+      ).toEqual(state);
+    } finally {
+      await nodeFileSystem.rm(parent, { recursive: true, force: true });
+    }
+  });
+
   test("a stalled index eviction does not hold up an unrelated channel publication", async () => {
     const { parent, cacheRoot } = await createTemporaryCacheRoot("uo-stall-");
     const entered = Promise.withResolvers();

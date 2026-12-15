@@ -2001,12 +2001,28 @@ export async function createPersistentOntologyQueryArtifactCache({
         return;
     }
 
+    // Rotation may have retired old references during the artifact walk. Skip
+    // current references before acquiring leases that their publishers need.
+    const retainedBeforeEviction = new Set();
+    if (
+      !(await addRetainedStateArtifactProtection(
+        retainedBeforeEviction,
+        signal,
+      ))
+    ) {
+      signal?.throwIfAborted();
+      return;
+    }
     let remainingBytes = retainedArtifactByteSize;
     for (const artifact of artifactFiles) {
       signal?.throwIfAborted();
 
       if (remainingBytes <= maximumPersistentQueryArtifactCacheByteSize) break;
-      if (callerProtected.has(artifact.expectedSha256)) continue;
+      if (
+        callerProtected.has(artifact.expectedSha256) ||
+        retainedBeforeEviction.has(artifact.expectedSha256)
+      )
+        continue;
 
       const complete = await withLease({
         leaseDirectoryPath: artifactLeasePath(artifact.expectedSha256),
@@ -2025,7 +2041,9 @@ export async function createPersistentOntologyQueryArtifactCache({
         },
       });
       signal?.throwIfAborted();
-      if (complete === false) return;
+      // A busy lease can mean another sweep is paying down the same overage.
+      // Both contention and a stale listing invalidate our remaining byte count.
+      if (complete !== true) return;
     }
   }
 
