@@ -667,8 +667,10 @@ test("JSON quality keeps both platforms as the fallback and applies the planned 
     readFileSync(new URL("../package.json", import.meta.url), "utf8"),
   );
   const command = manifest.scripts["check:json:generated"];
-  expect(command).toMatch(/^npm run check:json -- /u);
-  const args = command.split(" ").slice(4);
+  expect(command).toMatch(
+    /^node scripts\/runRepositoryJsonQuality\.js check /u,
+  );
+  const args = command.split(" ").slice(3);
   expect(args).toContain("--require-generated");
   expect(args).not.toContain("--max-check-time-ms");
   const policy = JSON.parse(

@@ -125,9 +125,7 @@ describe("MCP Registry server metadata", () => {
       "npm run format:node:check",
     );
     expect(rootPackage.scripts.format).toContain("npm run format:json");
-    expect(rootPackage.scripts["format:check"]).toContain(
-      "npm run format:json:check",
-    );
+    expect(rootPackage.scripts["format:check"]).toContain("npm run check:json");
     expect(rootPackage.scripts["format:node"]).not.toContain("server.json");
     expect(rootPackage.scripts["format:node:check"]).not.toContain(
       "server.json",

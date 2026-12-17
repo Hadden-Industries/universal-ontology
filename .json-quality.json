@@ -1,4 +1,16 @@
 {
+  "schemaVersion": 4,
+  "exclude": [
+    ".git/**",
+    "**/node_modules/**",
+    ".venv/**",
+    ".ruff_cache/**",
+    "**/__pycache__/**",
+    ".agent-tools/**",
+    ".agents/skills/**",
+    ".claude/skills/**",
+    ".sdlc/**"
+  ],
   "capacityLimits": {
     "maxTotalSourceBytes": 671088640
   },
@@ -9,17 +21,12 @@
   "exceptions": [
     {
       "paths": [
-        ".venv/**",
-        ".agent-tools/**",
-        ".agents/skills/**",
-        ".claude/skills/**",
-        ".sdlc/**",
         ".agents/mcp_config.json",
         ".claude/settings.local.json"
       ],
       "excludeUntrackedSources": true,
       "owner": "Local workflow/tool installations",
-      "reason": "External installation or machine-local runtime state beyond the built-in Git and npm boundaries; tracked JSON remains included."
+      "reason": "Machine-local settings beyond the built-in Git and npm boundaries; tracked JSON remains included."
     },
     {
       "paths": [

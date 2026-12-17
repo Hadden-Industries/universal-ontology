@@ -172,25 +172,25 @@ Reassess deliberate duplication when a shared requirement changes or a new consu
 ### JSON quality and safe fixing
 
 Root `package.json` declares the minimum version of `@hadden-industries/json-quality`.
-The root npm lockfile selects the core and its matching optional platform package; npm owns resolution and package integrity.
+The root npm lockfile selects the single package (including its bundled native binaries); npm owns resolution and package integrity.
 Consumers import the public API and ESLint plugin directly.
 See the supplier's [consumer guide](https://github.com/Hadden-Industries/json-quality/blob/main/docs/consumer-guide.md), [CLI](https://github.com/Hadden-Industries/json-quality/blob/main/docs/cli.md) and [API](https://github.com/Hadden-Industries/json-quality/blob/main/docs/api.md) for its quality rules and supported controls.
 
 The repository commands are:
 
-| Command                                      | Effect                                                                                                     |
-| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `npm run check:json`                         | Complete read-only check of source and existing generated JSON, including untracked and Git-ignored files. |
-| `npm run format:json:check`                  | The same complete read-only check.                                                                         |
-| `npm run inspect:json`                       | The same check with `--ndjson` machine output.                                                             |
-| `npm run format:json`                        | Explicit `format --write` for eligible authored sources.                                                   |
-| `npm run normalize:json -- -- authored.json` | Explicit `normalize --write` for the named authored source.                                                |
-| `npm run check:json:generated`               | Complete check requiring generated JSON-LD and `dist/query/v1/catalog.json`.                               |
+| Command                                               | Effect                                                                                                     |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `npm run check:json`                                  | Complete read-only check of source and existing generated JSON, including untracked and Git-ignored files. |
+| `npm run inspect:json`                                | The same check with `--ndjson` machine output.                                                             |
+| `npm run format:json`                                 | Explicit `format --write --all` for eligible authored sources.                                             |
+| `npm run normalize:json`                              | Explicit `normalize --write --all` for eligible authored sources.                                          |
+| `npx json-quality normalize --write -- authored.json` | Explicit `normalize --write` for the named authored source (selected-files preflight).                     |
+| `npm run check:json:generated`                        | Complete check requiring generated JSON-LD and `dist/query/v1/catalog.json`.                               |
 
 Checks do not build or fix files.
 CI builds with `build:verify` before the generated-output gate; missing required outputs fail.
 
-The small `scripts/runRepositoryJsonQuality.js` adapter owns only the bound repository root and these additive generated-output requirements.
+Standard repository scripts (`check:json`, `inspect:json`, `format:json`, and `normalize:json`) invoke `json-quality` directly, while `check:json:generated` runs `scripts/runRepositoryJsonQuality.js` to enforce the bound repository root and additive generated-output requirements.
 The supplier owns discovery, argument validation, checking and writes.
 Its repository session exposes `check()`; consume through `execution-terminal` and close the session in `finally`.
 

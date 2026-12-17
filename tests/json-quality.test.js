@@ -13,6 +13,10 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  resolveJsonQualityPolicy,
+  resolveJsonSourceContract,
+} from "@hadden-industries/json-quality";
 import { openRepositoryJsonSession } from "../scripts/runRepositoryJsonQuality.js";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -68,15 +72,10 @@ function fixture() {
   };
 }
 
-function command(directory, operation, args = []) {
+function runCliScript(directory, script, operation, args = []) {
   const result = spawnSync(
     process.execPath,
-    [
-      join(directory, "scripts/runRepositoryJsonQuality.js"),
-      operation,
-      "--ndjson",
-      ...args,
-    ],
+    [script, operation, "--ndjson", ...args],
     {
       cwd: directory,
       windowsHide: true,
@@ -91,6 +90,22 @@ function command(directory, operation, args = []) {
     .map((line) => JSON.parse(line));
   return { ...result, events, terminal: events.at(-1) };
 }
+
+const command = (directory, operation, args = []) =>
+  runCliScript(
+    directory,
+    join(directory, "scripts/runRepositoryJsonQuality.js"),
+    operation,
+    args,
+  );
+
+const ootbCommand = (directory, operation, args = []) =>
+  runCliScript(
+    directory,
+    join(directory, "node_modules/@hadden-industries/json-quality/src/cli.js"),
+    operation,
+    args,
+  );
 
 test("required generated products remain an additive obligation", async () => {
   const f = fixture();
@@ -111,47 +126,91 @@ test("required generated products remain an additive obligation", async () => {
   }
 });
 
-test("selected formatting preserves numeric spelling and producer/retained bytes", () => {
+test("repository policy protects generated outputs, provenance and untracked tooling", () => {
+  const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+  expect(manifest.scripts["check:json"]).toBe("json-quality check --root .");
+  expect(manifest.scripts["format:json"]).toContain("--write --all");
+  expect(manifest.scripts["normalize:json"]).toContain("--write --all");
+  expect(manifest.scripts["check:json:generated"]).toBe(
+    "node scripts/runRepositoryJsonQuality.js check --require-generated",
+  );
+
+  const policy = resolveJsonQualityPolicy(
+    JSON.parse(readFileSync(join(root, ".json-quality.json"), "utf8")),
+  );
+  for (const pattern of [
+    ".git/**",
+    "**/node_modules/**",
+    ".venv/**",
+    ".ruff_cache/**",
+    "**/__pycache__/**",
+    ".agent-tools/**",
+    ".agents/skills/**",
+    ".claude/skills/**",
+    ".sdlc/**",
+  ]) {
+    expect(policy.exclude).toContain(pattern);
+  }
+  for (const path of [
+    ".agents/mcp_config.json",
+    ".claude/settings.local.json",
+  ]) {
+    expect(
+      resolveJsonSourceContract(path, policy).excludeUntrackedSources,
+    ).toBe(true);
+  }
+  for (const [path, formatContract] of [
+    ["dist/ontology/example.jsonld", "producer-json-indent"],
+    ["dist/query/v1/catalog.json", "producer-json-indent"],
+    ["query-artifacts/v1/catalog.json", "producer-json-indent"],
+    ["dist/release-work/jest-final-results.json", "producer-json-compact"],
+    ["dist/release-work/npm-workspace.spdx.json", "producer-json-indent-body"],
+  ]) {
+    const contract = resolveJsonSourceContract(path, policy, { tracked: true });
+    expect(contract.formatContract).toBe(formatContract);
+    expect(contract.allowSourceRewrites).toBe(false);
+  }
+  expect(
+    resolveJsonSourceContract(producer, policy, { tracked: true })
+      .allowSourceRewrites,
+  ).toBe(false);
+  expect(
+    resolveJsonSourceContract(retained, policy, { tracked: true })
+      .allowSourceRewrites,
+  ).toBe(false);
+});
+
+test("selected formatting and normalization modify authored sources and refuse protected bytes", () => {
   const f = fixture();
   try {
+    f.put("authored.json", '{"value":"e\u0301"}');
     const protectedBytes = [producer, retained].map((path) =>
       readFileSync(join(f.directory, path)),
     );
-    const result = command(f.directory, "format", [
+    const result = ootbCommand(f.directory, "format", [
       "--write",
       "--",
       "authored.json",
     ]);
     expect(result.status).toBe(0);
     expect(result.terminal.type).toBe("write-terminal");
-    expect(readFileSync(join(f.directory, "authored.json"), "utf8")).toContain(
-      "1.00e+2",
+    expect(
+      ootbCommand(f.directory, "normalize", ["--write", "--", "authored.json"])
+        .status,
+    ).toBe(0);
+    expect(readFileSync(join(f.directory, "authored.json"), "utf8")).toBe(
+      '{\n  "value": "é"\n}\n',
     );
     for (const [index, path] of [producer, retained].entries())
       expect(readFileSync(join(f.directory, path))).toEqual(
         protectedBytes[index],
       );
-  } finally {
-    f.close();
-  }
-});
-
-test("normalization repairs an authored source and refuses producer-owned bytes", () => {
-  const f = fixture();
-  try {
-    f.put("authored.json", '{\n  "value": "é"\n}\n');
     expect(
-      command(f.directory, "normalize", ["--write", "--", "authored.json"])
-        .status,
-    ).toBe(0);
-    expect(readFileSync(join(f.directory, "authored.json"), "utf8")).toContain(
-      '"é"',
-    );
-    const before = readFileSync(join(f.directory, producer));
-    expect(
-      command(f.directory, "normalize", ["--write", "--", producer]).status,
+      ootbCommand(f.directory, "normalize", ["--write", "--", producer]).status,
     ).toBe(2);
-    expect(readFileSync(join(f.directory, producer))).toEqual(before);
+    expect(readFileSync(join(f.directory, producer))).toEqual(
+      protectedBytes[0],
+    );
   } finally {
     f.close();
   }
@@ -178,7 +237,7 @@ test("ignored local query catalogs keep native generated JSON checks and produce
     expect(events.at(-1).contractSatisfied).toBe(true);
     const before = readFileSync(join(f.directory, path));
     expect(
-      command(f.directory, "normalize", ["--write", "--", path]).status,
+      ootbCommand(f.directory, "normalize", ["--write", "--", path]).status,
     ).toBe(2);
     expect(readFileSync(join(f.directory, path))).toEqual(before);
     f.put(path, '{"broken":');
