@@ -254,7 +254,7 @@ Ruff retains its configured Python scope and runtime.
 
 The root development manifest declares the minimum version of Markdown Quality.
 `npm ci --include=dev --ignore-scripts` installs the locked graph, including the matching optional native package, ESLint, and ESLint Markdown.
-The root `micromark-extension-math@3.1.0` override selects patched KaTeX `0.19.1` for Markdown Quality.
+The root `micromark-extension-math@3.1.0` override selects patched KaTeX `0.19.8` for Markdown Quality.
 Mermaid and Mermaid CLI obtain their patched KaTeX through their published dependency ranges.
 [KaTeX security advisory](https://github.com/advisories/GHSA-238p-pmpm-9mq7)
 

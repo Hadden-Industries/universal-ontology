@@ -1,6 +1,6 @@
 # The release manifest pins this multi-platform index. Never replace it with a
 # floating tag: amd64 and arm64 release images must resolve from one identity.
-FROM node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c
+FROM node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214
 
 LABEL org.opencontainers.image.title="Universal Ontology MCP Server" \
       org.opencontainers.image.licenses="MIT" \

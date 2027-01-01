@@ -55,6 +55,7 @@ const ALLOWED_REPOSITORY_INPUT_PATHS = new Set([
 const ALLOWED_DIRECT_BUNDLED_COMPONENT_NAMES = new Set([
   "@modelcontextprotocol/core",
   "@modelcontextprotocol/server",
+  "@opentelemetry/api",
   "zod",
   "oxigraph",
   "@hyperjump/uri",
@@ -119,9 +120,9 @@ const PREBUNDLED_SERVER_COMPONENTS = Object.freeze([
   }),
   Object.freeze({
     name: "fast-uri",
-    version: "3.1.8",
+    version: "3.1.9",
     license: "BSD-3-Clause",
-    packageStoreEntryName: "fast-uri@3.1.8",
+    packageStoreEntryName: "fast-uri@3.1.9",
   }),
   Object.freeze({
     name: "json-schema-traverse",
@@ -871,10 +872,10 @@ export async function buildUniversalOntologyMcpApplicationBundle() {
     );
     if (
       calculateSha256(wasmBytes) !==
-      "fb50ae07d695b144047a2d97555ae7ae8eebc8688126a28dae05831185fbe4fa"
+      "2757d3856a529d9fa48301604b429b13766a19ec57f0e5db83fd74b1b9f935aa"
     )
       throw new Error(
-        "Oxigraph WASM differs from the qualified 0.5.13 artifact.",
+        "Oxigraph WASM differs from the qualified 0.5.14 artifact.",
       );
     await nodeFileSystem.writeFile(
       join(candidateDirectoryPath, "node_bg.wasm"),

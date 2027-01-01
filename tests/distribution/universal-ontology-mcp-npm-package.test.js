@@ -117,9 +117,9 @@ const EXPECTED_PUBLIC_PACKAGE_FILES = Object.freeze([
   "THIRD_PARTY_NOTICES.md",
 ]);
 const EXPECTED_PACKAGING_DEV_DEPENDENCIES = Object.freeze({
-  ajv: ">=8.20.0",
+  ajv: ">=8.21.0",
   "ajv-formats": ">=3.0.1",
-  tar: ">=8.0.5",
+  tar: ">=8.2.4",
   yaml: ">=2.9.1",
   yazl: ">=3.3.1",
   yauzl: ">=3.4.0",
@@ -128,20 +128,21 @@ const EXPECTED_BUNDLED_COMPONENTS = Object.freeze(
   [
     {
       name: "@modelcontextprotocol/core",
-      version: "2.4.0",
+      version: "2.6.0",
       license: "Apache-2.0",
     },
     {
       name: "@modelcontextprotocol/server",
-      version: "2.4.0",
+      version: "2.6.0",
       license: "Apache-2.0",
     },
+    { name: "@opentelemetry/api", version: "1.9.1", license: "Apache-2.0" },
     { name: "ajv", version: "8.18.0", license: "MIT" },
     { name: "ajv-formats", version: "3.0.1", license: "MIT" },
     { name: "fast-deep-equal", version: "3.1.3", license: "MIT" },
-    { name: "fast-uri", version: "3.1.8", license: "BSD-3-Clause" },
+    { name: "fast-uri", version: "3.1.9", license: "BSD-3-Clause" },
     { name: "json-schema-traverse", version: "1.0.0", license: "MIT" },
-    { name: "oxigraph", version: "0.5.13", license: "MIT OR Apache-2.0" },
+    { name: "oxigraph", version: "0.5.14", license: "MIT OR Apache-2.0" },
     { name: "zod", version: "4.6.7", license: "MIT" },
     {
       name: "@hadden-industries/owlapi",

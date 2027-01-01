@@ -3,9 +3,9 @@
   "generator": "scripts/render_editing_policy.py",
   "policyIdentity": "sha256:250753977dc6cb2711e0fcc7fd1d1c63a44e6b0ea831488affaaf2fac6f10ecb",
   "inputDigestAlgorithm": "sha256",
-  "inputDigest": "sha256:c0b51671063cc2cfae5a6584718aa85e33d07808b46a54847e02c2fdc2726393",
+  "inputDigest": "sha256:2d8b31dfe25f2a3f896129c277676720cff820028e9e27628b7e097a9efd7dd4",
   "inputs": {
-    ".json-quality.json": "11417bee6d1ab3541d59bdfd2ed2ee80946ae0e7461a3374ad280fc9fbf33840",
+    ".json-quality.json": "8eceedb02221acb305d2ddb2cc923f5c6b5ba212642c268c1ad5ab51a79615f0",
     ".markdown-quality-execution.json": "649e4890046c54e52e16783774465292bc830a9b1910dd01bf499636e523b3ff",
     ".markdown-quality.json": "a81c473660e659033e6556279d7bc63b7969563fcf16f8f1846332fd88f749a8",
     "docs/editing-policy/README.md": "d6f0236c66f30ffc42bf6548db5f3596c183bb61dcce5ced7c3a6c68ca137fee",
@@ -34,7 +34,7 @@
     "docs/editing-policy/source/reader-guidance.ttl": "dc4ee0d112ef5357a6e95389d3eb56222097a548fb9ed47b7c6a3adfed37ba3f",
     "docs/editing-policy/usability/acceptance-results.md": "6839d21d51e7561a749a4453744ccaf6e2301db538174907c20890b6665d5959",
     "docs/editing-policy/usability/test-script.md": "2574e1d5b98b5c22427704e5cbbad2f80fe7d5ce211dd96d39b11b058a940b50",
-    "package-lock.json": "c52db979581726289fa0706dd58d4f85da0490e30ef49813a23bab9433c33dbf",
+    "package-lock.json": "1e0d639af4ab22e8fbb6f1b150661fea419d17f0da3728e29e2d326c2f0ee863",
     "policy/axiom-policy.ttl": "c0102868259018f56ba9ec8a16deb7b89d955c473a1f5731cdb0e85dac0ed2e6",
     "policy/dataset-distribution-policy.ttl": "d614d689bebe06fac83624d7fb4ff17337450d42d52c3a095ab3b7212dd510c8",
     "policy/editing-policy.ttl": "f10fa8e68a14ec8de4a47171a9d8bf423f51cf42bfa1a50721becedfd2e43941",
@@ -42,7 +42,7 @@
     "policy/ontology-policy.ttl": "35dd354db3b4897b3646f056bcb00bcb56c32a1530611965b43bdca382f93ea0",
     "policy/policy-metadata-shapes.ttl": "f0c84f6e09c6f0b1684e7cf507302bf7499a897189121302e9a854886b098372",
     "policy/validation-context-shapes.ttl": "594ff44df9914adaaac7b93476d4fad6cdc830acd271091ed804b55e98c7acdb",
-    "requirements.lock.txt": "d563f434f481600dc5eaabc93013a430151bbbd142794407fcc99f33bbfc8fc7",
+    "requirements.lock.txt": "52723209e7ae8ac99819c860e612fce291c8a809c09bcd596bcba0de8c8bd53c",
     "scripts/editingPolicyGfm.js": "603533d6c5db0a2694465f7be45e7c98376b86b61b8ff12ad92fa8b941dcf5f1",
     "scripts/formatEditingPolicyMarkdown.mjs": "8ae6f5a95b04cd6e92e2ca535b991c9a8467dc4f82828374f19d9e55d58555ef",
     "scripts/ontology_policy/__init__.py": "9f1381897683cf0d5594b01798691cde36cebdb24e5110830acf75d56ee603ce",
@@ -89,7 +89,7 @@
       "bytes": 150
     },
     "Editing-Policy.toolchain.json": {
-      "sha256": "9b9b13a1e0b745212a7d38645e69580b5e43bc51c3dabed6fb1a63fe73027ac4",
+      "sha256": "44a784277fec345ad5a272dd5cc57af54d3837916c56be8eb29195aa6595ba63",
       "bytes": 173
     },
     "assets/editing-policy/OpenSans-LICENSE.txt": {

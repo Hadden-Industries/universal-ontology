@@ -63,6 +63,7 @@ async function createNestedMcpBuildFixture() {
   );
   for (const name of [
     "@hyperjump/uri",
+    "@opentelemetry/api",
     "@rdfjs/data-model",
     "@rdfjs/dataset",
     "@rubensworks/saxes",
@@ -161,7 +162,7 @@ test("attributes a nested SDK installation and executable version to the MCP wor
     for (const name of ["core", "server"]) {
       expect(metadata.bundledComponents).toContainEqual({
         name: `@modelcontextprotocol/${name}`,
-        version: "2.4.0",
+        version: "2.6.0",
         license: "Apache-2.0",
       });
       expect(

@@ -55,7 +55,7 @@ const EXPECTED_ARTIFACT_UPLOAD_INPUTS_BY_JOB_NAME = Object.freeze({
 // placeholder so the digest continues to cover every other semantic field.
 // Update this digest only after reviewing the workflow's executable policy.
 const EXPECTED_DISTRIBUTION_WORKFLOW_POLICY_MANIFEST_SHA256 =
-  "39b6a103c5d48763271f4e3f682ab3db7a2edab3aa7f897a5363399044978458";
+  "23033be93a2749d6f6cd165daa42cb59d29f264b9edde464576efadbb2cb5896";
 
 function compareBinaryText(leftText, rightText) {
   return Buffer.compare(Buffer.from(leftText), Buffer.from(rightText));
