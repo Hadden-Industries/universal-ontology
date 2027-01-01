@@ -6,26 +6,30 @@
       "ref": "main",
       "sourceType": "github",
       "skillPath": "skills/acquire-codebase-knowledge/SKILL.md",
-      "computedHash": "70d25e06e176bd7010562256ecb752f7aaa777d65cec3776c66ccc762847b8f2"
+      "computedHash": "a4de2473786c5c18b4091676c099ca8faa26e1f9d05250576623483a9db19390",
+      "commit": "a76e5d427864407dd014a49602153da65083da3e"
     },
     "apple-design": {
       "source": "dickwu/apple-design-skill",
       "ref": "main",
       "sourceType": "github",
       "skillPath": "SKILL.md",
-      "computedHash": "bdf7ebe3c47e7512f7a07cee7ea4c9eebf153ad9425f90c0a9f6cb0c859247ca"
+      "computedHash": "679e732073125978df4d9dac4c81d6dda4d40ae45c9841711749e647acb9a30f",
+      "commit": "1a49b2289d23e34be196334786c8d176827586a5"
     },
     "brooks-audit": {
       "source": "hyhmrright/brooks-lint",
       "sourceType": "github",
       "skillPath": "skills/brooks-audit/SKILL.md",
-      "computedHash": "cb09f1c1ab4ec046182cb05b183abe07fa1971adb054552c9380d88447bf92fa"
+      "computedHash": "5f06f40d65e47bf6b8b0ac5eceb54810cf3fb0b35905b9dda2eae91605b01850",
+      "commit": "b5dc29e9e40d61ab2e12c5379cae161d3ca2d55b"
     },
     "brooks-review": {
       "source": "hyhmrright/brooks-lint",
       "sourceType": "github",
       "skillPath": "skills/brooks-review/SKILL.md",
-      "computedHash": "b26f8188795cbf4d3ae4d1b506a1ec8c39eb561cfcb38bf79e3e18f2cce81099"
+      "computedHash": "fceda62ae6fafd941e21ed7f42c697361308b94e5b485bbaa106a08deb922301",
+      "commit": "b5dc29e9e40d61ab2e12c5379cae161d3ca2d55b"
     },
     "codebase-design": {
       "source": "mattpocock/skills",
@@ -100,14 +104,16 @@
       "ref": "main",
       "sourceType": "github",
       "skillPath": "skills/modern-web-guidance/SKILL.md",
-      "computedHash": "9e69ce00dc314b64f6664031b70295ea46c7de93ac682c624808df6e48e08b66"
+      "computedHash": "cea4e1fd92b904de76fde0c8509b57ee371872d132aedcf67ba343579371d5f9",
+      "commit": "f86bda736bdb4cf7391e097b74adb0c2c8b700d0"
     },
     "ui-craft": {
       "source": "educlopez/ui-craft",
       "ref": "main",
       "sourceType": "github",
       "skillPath": "skills/ui-craft/SKILL.md",
-      "computedHash": "77d2028bd1944d77e539914a3f01871fe361f1fc04f6ce1f053b1123d1ceb58a"
+      "computedHash": "83ad98bec2b990cae3942d9a6c7d4731b32f78b91015610b459378f5610b7381",
+      "commit": "f322839494339066a22029bea87737fe7784e18d"
     }
   }
 }

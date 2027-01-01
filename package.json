@@ -21,7 +21,7 @@
   "type": "module",
   "scripts": {
     "set-up:development": "node scripts/setUpDevelopmentEnvironment.js",
-    "plan:skill-reconciliation": "node scripts/runRepositoryPython.js tools/repository-skills.pyz plan",
+    "plan:skill-reconciliation": "node scripts/runRepositoryPython.js -I -B scripts/plan_repository_skills.py",
     "apply:skill-reconciliation-plan": "node scripts/runRepositoryPython.js tools/repository-skills.pyz apply",
     "set-up:mcp-servers": "node scripts/runRepositoryPython.js scripts/set_up_mcp_servers.py",
     "test:python": "node scripts/runRepositoryPython.js scripts/runTestsInParallel.py",

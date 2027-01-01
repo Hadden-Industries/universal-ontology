@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "decisions": [
+    {
+      "path": "package-lock.json",
+      "locator": "/packages/node_modules~1@babel~1plugin-syntax-import-attributes",
+      "identifier": "@babel/plugin-syntax-import-attributes",
+      "current": "7.29.7",
+      "candidate": "7.29.17",
+      "evidenceSha256": "ec4b704a38cea8e44b6cff0c48500103cca021918ea6c3fe6aa479c1e1bc62e7",
+      "decision": "retain",
+      "reason": "Keep the npm latest tag. The candidate only changes its manifest, and the locked helper already satisfies its raised minimum."
+    },
+    {
+      "path": "package-lock.json",
+      "locator": "/packages/node_modules~1babel-plugin-istanbul",
+      "identifier": "babel-plugin-istanbul",
+      "current": "8.0.0",
+      "candidate": "8.0.2",
+      "evidenceSha256": "75b439f90824b99e275d3d16b752bf27ebff921bfdb1aa35694b9a30c6aa7024",
+      "decision": "retain",
+      "reason": "Keep the npm latest tag. The candidate changes version metadata only, with identical JavaScript."
+    },
+    {
+      "path": "skills-lock.json",
+      "locator": "/skills/grilling",
+      "identifier": "mattpocock/skills",
+      "current": "485451958784497cd4c4dbea13cb5bbb579da58fac0d0e45f3bcb310fab68ac7",
+      "candidate": "d5a97de4772ce8bd340be2870235fe94a0c97ec19cfb33f1d9459d59a9dbbd40",
+      "baselineCommit": "5863806dd4e15c63174bee4e7515a4256792ecfa",
+      "evidenceSha256": "c9d06c3fd7fe2e8655f5c3aaea4d4d681803c3b6543cb31248d0f0a380e4ecf0",
+      "decision": "retain",
+      "reason": "Keep the existing grilling workflow. Do not adopt mandatory fact-finding delegation and a confirmation step without an explicit decision."
+    }
+  ]
+}

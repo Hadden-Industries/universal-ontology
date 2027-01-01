@@ -116,6 +116,17 @@ Ordinary development and contribution do not need them.
 The skill lock selects the public `defining-concepts` distribution at the commit for release `defining-concepts-0.1.1`.
 Use the `find` and `review` modes of `improve-animations` for animation discovery and review.
 Reconciliation preserves unrelated local installations, including older standalone skills omitted from the lock.
+The planning adapter resolves Brooks references in prose and command examples against each skill's staged `references/_shared` folder before the plan records hashes.
+It preserves the explicit-only Codex policy for `brooks-review`.
+On Windows the adapter supplies Git with a temporary empty configuration file for acquisition.
+Use the repository `.venv` for Python examples in installed skills.
+
+The dependency reporter reads [dependency-reviews.json](../dependency-reviews.json) from the selected Git snapshot.
+Two npm entries cover the shared Babel lock nodes across all workspaces.
+The third holds the existing `grilling` instructions pending a separate decision about mandatory delegation and confirmation.
+These decisions affect reporting only.
+Check the proposed skill diff before applying a plan, including any change to `grilling`.
+Reassess a stale decision against the new evidence before replacing its fingerprint.
 
 | Command                                              | Effect                                                                                                                                                                                                                |
 | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
