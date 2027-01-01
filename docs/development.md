@@ -58,6 +58,14 @@ When changing either version, check whether the override can be removed, then ru
 A dependency without a stable release uses its explicitly accepted prerelease.
 Local `file:` sources, including the vendored Braces repair, preserve their source identities.
 
+The root override pins `js-yaml` to `5.7.0` only for `@istanbuljs/load-nyc-config@1.1.0`.
+That loader calls `load()` and declares `js-yaml ^3.13.1`, which accepts legacy JavaScript tags and pulls in `argparse` 1 and `sprintf-js`.
+The original [sprintf-js advisory](https://github.com/advisories/GHSA-hp3w-g68c-fv3c) was withdrawn.
+The pin keeps NYC on the same parser as cosmiconfig and preserves rejection of JavaScript-specific tags.
+Review each replacement explicitly because it crosses the loader's declared major version.
+Retire the override when the loader leaves the graph or its declared range admits a shared modern parser without it.
+After a clean install, check `npm ls js-yaml argparse sprintf-js --all` and run `npm test -- --runInBand tests/nyc-yaml-dependency.test.js` while the loader remains in use.
+
 The [Deepmerge patch](../patches/deepmerge@4.3.1.patch) preserves the CommonJS backport used when Jest merges configuration.
 npm applies it during installation, including installs that use `--ignore-scripts`.
 The patch targets `dist/cjs.js` from the [MIT-licensed Deepmerge 4.3.1 npm artifact](https://registry.npmjs.org/deepmerge/-/deepmerge-4.3.1.tgz) and carries forward the guard from [WebVOWL commit fad2d459](https://github.com/Hadden-Industries/webvowl/commit/fad2d4599101eabc82d7c8d39d54cd0641c47a40).
