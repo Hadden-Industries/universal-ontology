@@ -21,6 +21,8 @@ var __commonJS = (cb, mod) =>
 var require_fast_deep_equal = __commonJS({
   "node_modules/fast-deep-equal/index.js"(exports, module) {
     "use strict";
+    var objectPrototype = Object.prototype;
+    var hasOwnProperty = objectPrototype.hasOwnProperty;
     module.exports = function equal(a, b) {
       if (a === b) return true;
       if (a && b && typeof a == "object" && typeof b == "object") {
@@ -34,15 +36,23 @@ var require_fast_deep_equal = __commonJS({
         }
         if (a.constructor === RegExp)
           return a.source === b.source && a.flags === b.flags;
-        if (a.valueOf !== Object.prototype.valueOf)
+        if (
+          a.valueOf !== objectPrototype.valueOf &&
+          typeof a.valueOf == "function" &&
+          typeof b.valueOf == "function"
+        )
           return a.valueOf() === b.valueOf();
-        if (a.toString !== Object.prototype.toString)
+        if (
+          a.toString !== objectPrototype.toString &&
+          typeof a.toString == "function" &&
+          typeof b.toString == "function"
+        )
           return a.toString() === b.toString();
         keys = Object.keys(a);
         length = keys.length;
         if (length !== Object.keys(b).length) return false;
         for (i = length; i-- !== 0;)
-          if (!Object.prototype.hasOwnProperty.call(b, keys[i])) return false;
+          if (!hasOwnProperty.call(b, keys[i])) return false;
         for (i = length; i-- !== 0;) {
           var key = keys[i];
           if (!equal(a[key], b[key])) return false;
@@ -271,6 +281,7 @@ var schema31 = {
   ],
 };
 var pattern4 = new RegExp("^[a-f0-9]{40}$", "u");
+var emptyObj0 = /* @__PURE__ */ Object.create(null);
 var func1 = Object.prototype.hasOwnProperty;
 var func0 = require_equal().default;
 function validate20(
@@ -359,7 +370,7 @@ function validate20(
     var _valid0 = _errs5 === errors;
     valid1 = _valid0;
     if (valid1) {
-      var props0 = {};
+      var props0 = Object.create(emptyObj0);
       props0.comparisonBase = true;
       props0.mode = true;
     }
@@ -716,7 +727,7 @@ function validate20(
     valid1 = _valid0;
     if (valid1) {
       if (props0 !== true) {
-        props0 = props0 || {};
+        props0 = props0 || Object.create(emptyObj0);
         props0.comparisonBase = true;
         props0.scopes = true;
       }
@@ -826,7 +837,7 @@ function validate20(
     var _valid1 = _errs34 === errors;
     valid6 = _valid1;
     if (valid6) {
-      var props1 = {};
+      var props1 = Object.create(emptyObj0);
       props1.scopes = true;
       props1.packageMode = true;
     }
@@ -850,7 +861,7 @@ function validate20(
     if (props1 === true) {
       props0 = true;
     } else {
-      props0 = props0 || {};
+      props0 = props0 || Object.create(emptyObj0);
       Object.assign(props0, props1);
     }
   }
@@ -959,7 +970,7 @@ function validate20(
     var _valid2 = _errs43 === errors;
     valid10 = _valid2;
     if (valid10) {
-      var props2 = {};
+      var props2 = Object.create(emptyObj0);
       props2.mode = true;
       props2.scopes = true;
       props2.packageMode = true;
@@ -984,7 +995,7 @@ function validate20(
     if (props2 === true) {
       props0 = true;
     } else {
-      props0 = props0 || {};
+      props0 = props0 || Object.create(emptyObj0);
       Object.assign(props0, props2);
     }
   }
@@ -1058,7 +1069,7 @@ function validate20(
     var _valid3 = _errs53 === errors;
     valid14 = _valid3;
     if (valid14) {
-      var props3 = {};
+      var props3 = Object.create(emptyObj0);
       props3.scopes = true;
       props3.packageMode = true;
     }
@@ -1082,7 +1093,7 @@ function validate20(
     if (props3 === true) {
       props0 = true;
     } else {
-      props0 = props0 || {};
+      props0 = props0 || Object.create(emptyObj0);
       Object.assign(props0, props3);
     }
   }
@@ -1176,7 +1187,7 @@ function validate20(
     var _valid4 = _errs62 === errors;
     valid18 = _valid4;
     if (valid18) {
-      var props4 = {};
+      var props4 = Object.create(emptyObj0);
       props4.scopes = true;
       props4.packageMode = true;
       props4.mode = true;
@@ -1201,7 +1212,7 @@ function validate20(
     if (props4 === true) {
       props0 = true;
     } else {
-      props0 = props0 || {};
+      props0 = props0 || Object.create(emptyObj0);
       Object.assign(props0, props4);
     }
   }
@@ -1290,7 +1301,7 @@ function validate20(
     var _valid5 = _errs72 === errors;
     valid22 = _valid5;
     if (valid22) {
-      var props5 = {};
+      var props5 = Object.create(emptyObj0);
       props5.scopes = true;
     }
   }
@@ -1313,7 +1324,7 @@ function validate20(
     if (props5 === true) {
       props0 = true;
     } else {
-      props0 = props0 || {};
+      props0 = props0 || Object.create(emptyObj0);
       Object.assign(props0, props5);
     }
   }
@@ -1402,7 +1413,7 @@ function validate20(
     var _valid6 = _errs82 === errors;
     valid27 = _valid6;
     if (valid27) {
-      var props6 = {};
+      var props6 = Object.create(emptyObj0);
       props6.scopes = true;
     }
   }
@@ -1425,7 +1436,7 @@ function validate20(
     if (props6 === true) {
       props0 = true;
     } else {
-      props0 = props0 || {};
+      props0 = props0 || Object.create(emptyObj0);
       Object.assign(props0, props6);
     }
   }

@@ -144,6 +144,9 @@ Reassess a stale decision against the new evidence before replacing its fingerpr
 
 ## Verification commands
 
+Jest excludes repository-local installations under `.agents/skills/` and `.claude/skills/`.
+Keep those exclusions in sync when a runner supplies its own `--testPathIgnorePatterns`, because that option replaces the Jest configuration.
+
 | Check                      | Command                                                  | Notes                                                                                                            |
 | -------------------------- | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | JavaScript tests           | `npm test -- --runInBand`                                | Product, MCP workspace and development-tool suites.                                                              |
@@ -535,8 +538,9 @@ Bootstrap jobs continue to exercise full development setup.
 Selectors and release-candidate jobs have caching disabled; other functional consumers use read-only cache access.
 No trusted cache warmer is introduced before measurement.
 
-When editing the execution policy, update its schema and regenerate the standalone validator with `node scripts/generatePullRequestCheckPlanValidator.js --write`.
-Use `--check` to verify freshness without writing.
+After changing the check-plan schema or updating the locked generator dependencies, run `node scripts/generatePullRequestCheckPlanValidator.js --check`.
+If the output is stale, regenerate it with `node scripts/generatePullRequestCheckPlanValidator.js --write`, review the diff and commit the generated validator with the change.
+Run `npm test -- --runInBand --runTestsByPath tests/pr-check-plan-schema.test.js` to verify freshness and dependency-free execution.
 The distribution verifier also checks an explicit policy manifest covering entry points, reusable consumers, selection/evaluation inputs, native test runners, the root dependency manifest and lockfile, UO adapter, JSON policy and manual candidate validator.
 A semantic workflow or control-input change requires coordinated review, updated assertions, negative tests, and a deliberate digest update.
 
@@ -583,3 +587,6 @@ Both Node proof handoffs use gzip/base64 capped at 64 KiB, keeping nested job ou
 Proofs exceeding either bound fall back to fresh Node execution; decoding also enforces the original size limit.
 The existing GitHub CLI transports authenticated archive bytes, and the Ubuntu runner's native Info-ZIP 6.00 inspects and reads the single member without extracting files.
 Unavailable native tooling retains fresh work; no npm provisioning is added to the selector.
+The ZIP tests exercise the command protocol and rejection reasons on every platform without requiring a local UnZip installation.
+Linux GitHub Actions runners also test the same archive fixtures with `/usr/bin/unzip`.
+Local Linux runs include that integration when the executable is present.

@@ -1,6 +1,7 @@
 import { ubuntu } from "../scripts/repositoryRunnerPolicy.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
+  existsSync,
   mkdtempSync,
   mkdirSync,
   writeFileSync,
@@ -896,15 +897,44 @@ async function archive(entries) {
   await done;
   return Buffer.concat(chunks);
 }
-test.each([
-  "regular",
-  "symlink",
-  "extra",
-  "duplicate",
-  "expanded",
-  "digest",
-  "invalid-json",
-])("bounded native ZIP transport: %s", async (scenario) => {
+const archiveCases = [
+  ["regular", null],
+  ["symlink", /Original ZIP member is foreign, linked, encrypted or outside/],
+  ["extra", /unsupported or non-singleton inventory/],
+  ["duplicate", /unsupported or non-singleton inventory/],
+  ["expanded", /Original ZIP member is foreign, linked, encrypted or outside/],
+  ["digest", /ZIP bytes disagree with the authenticated artifact/],
+  ["invalid-json", SyntaxError],
+];
+
+// Exercise the command protocol independently of the host's installed tools.
+// The Linux integration below checks the same archives with real Info-ZIP.
+function infoZipFixture(entries, bytes, args) {
+  if (args[0] === "-v") {
+    expect(args).toEqual(["-v"]);
+    return { status: 0, stdout: "UnZip 6.00 of 20 April 2009, by Info-ZIP.\n" };
+  }
+  if (args[0] === "-Z") {
+    expect(args).toEqual(["-Z", "-l", expect.any(String)]);
+    expect(readFileSync(args[2])).toEqual(bytes);
+    const total = entries.reduce((sum, [, data]) => sum + data.length, 0);
+    const listing = [
+      `Archive:  ${args[2]}`,
+      `Zip file size: ${bytes.length} bytes, number of entries: ${entries.length}`,
+      ...entries.map(([name, data, mode]) => {
+        const permissions = mode === 0o120777 ? "lrwxrwxrwx" : "-rw-r--r--";
+        return `${permissions}  2.0 unx ${data.length} b- ${data.length} stor 01-Jan-26 00:00 ${name}`;
+      }),
+      `${entries.length} ${entries.length === 1 ? "file" : "files"}, ${total} bytes uncompressed, ${total} bytes compressed: 0.0%`,
+    ];
+    return { status: 0, stdout: `${listing.join("\n")}\n` };
+  }
+  expect(args).toEqual(["-p", expect.any(String), "qualification.json"]);
+  expect(readFileSync(args[1])).toEqual(bytes);
+  return { status: 0, stdout: entries[0][1] };
+}
+
+async function checkZipTransport(scenario, rejection, native) {
   const directory = mkdtempSync(join(tmpdir(), "uo-original-zip-"));
   try {
     const entries = [
@@ -926,10 +956,16 @@ test.each([
         digest: `sha256:${createHash("sha256").update(bytes).digest("hex")}`,
       };
     if (scenario === "digest") artifact.digest = `sha256:${"0".repeat(64)}`;
-    const run = (program, args, options) =>
-      program === "gh"
-        ? { status: 0, stdout: bytes }
-        : spawnSync(program, args, options);
+    const run = (program, args, options) => {
+      if (program === "gh") return { status: 0, stdout: bytes };
+      expect(program).toBe("/usr/bin/unzip");
+      if (native) return spawnSync(program, args, options);
+      if (scenario === "missing-tool") {
+        expect(args).toEqual(["-v"]);
+        return { status: null, error: new Error("ENOENT") };
+      }
+      return infoZipFixture(entries, bytes, args);
+    };
     const operation = () =>
       readOriginalQualificationArchive({
         context: {
@@ -941,15 +977,27 @@ test.each([
         env: { ...process.env, RUNNER_TEMP: directory },
         deadline: Date.now() + 10000,
         run,
-        unzip:
-          process.platform === "win32"
-            ? "C:/Program Files/Git/usr/bin/unzip.exe"
-            : "/usr/bin/unzip",
       });
-    if (scenario === "regular")
-      expect(operation()).toEqual({ fixtureOnly: true });
-    else expect(operation).toThrow();
+    if (rejection) expect(operation).toThrow(rejection);
+    else expect(operation()).toEqual({ fixtureOnly: true });
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
-});
+}
+
+test.each([
+  ...archiveCases,
+  ["missing-tool", /Supported native ZIP inspection is unavailable/],
+])("bounded native ZIP transport: %s", (scenario, rejection) =>
+  checkZipTransport(scenario, rejection, false),
+);
+
+if (
+  process.platform === "linux" &&
+  (process.env.GITHUB_ACTIONS === "true" || existsSync("/usr/bin/unzip"))
+) {
+  test.each(archiveCases)(
+    "Linux Info-ZIP integration: %s",
+    (scenario, rejection) => checkZipTransport(scenario, rejection, true),
+  );
+}

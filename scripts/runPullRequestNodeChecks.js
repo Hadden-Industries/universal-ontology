@@ -86,6 +86,8 @@ export function nodeCheckArguments(plan, { families = null } = {}) {
   const ignored = [
     "/node_modules/",
     "/.sdlc/runtime/",
+    "<rootDir>/[.]agents/skills/",
+    "<rootDir>/[.]claude/skills/",
     "/tests/markdown-quality.test.js$",
     "/tests/json-quality.test.js$",
   ];

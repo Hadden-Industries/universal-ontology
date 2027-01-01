@@ -117,7 +117,15 @@ test("mixed website/product plans exclude Markdown suites owned by style tooling
   const selected = plan(["product_tests", "website_build"]);
   expect(selected.scopes.style_tooling).toBe(false);
   const args = nodeCheckArguments(selected, { families: ["build"] });
-  const ignored = new RegExp(args[0].split("=")[1]);
+  const ignored = new RegExp(
+    args[0].split("=")[1].replaceAll("<rootDir>", "/repo"),
+  );
+  for (const agent of [".agents", ".claude"]) {
+    expect(ignored.test(`/repo/${agent}/skills/tool/check.test.mjs`)).toBe(
+      true,
+    );
+  }
+  expect(ignored.test("/repo/tests/skills/check.test.js")).toBe(false);
   expect(ignored.test("/repo/tests/markdown-quality.test.js")).toBe(true);
   expect(ignored.test("/repo/tests/json-quality.test.js")).toBe(true);
   expect(ignored.test("/repo/tests/build/ontology-assets.test.js")).toBe(false);
