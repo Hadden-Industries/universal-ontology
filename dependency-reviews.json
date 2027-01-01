@@ -30,7 +30,7 @@
       "baselineCommit": "5863806dd4e15c63174bee4e7515a4256792ecfa",
       "evidenceSha256": "c9d06c3fd7fe2e8655f5c3aaea4d4d681803c3b6543cb31248d0f0a380e4ecf0",
       "decision": "retain",
-      "reason": "Keep the existing grilling workflow. Do not adopt mandatory fact-finding delegation and a confirmation step without an explicit decision."
+      "reason": "Keep the instruction to ask independent questions while delegated fact-finding runs. The candidate removes that guidance and adds an explicit completion check for facts."
     }
   ]
 }

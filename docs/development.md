@@ -123,7 +123,7 @@ Use the repository `.venv` for Python examples in installed skills.
 
 The dependency reporter reads [dependency-reviews.json](../dependency-reviews.json) from the selected Git snapshot.
 Two npm entries cover the shared Babel lock nodes across all workspaces.
-The third holds the existing `grilling` instructions pending a separate decision about mandatory delegation and confirmation.
+The third retains the `grilling` instruction to continue with independent questions while delegated research runs.
 These decisions affect reporting only.
 Check the proposed skill diff before applying a plan, including any change to `grilling`.
 Reassess a stale decision against the new evidence before replacing its fingerprint.
