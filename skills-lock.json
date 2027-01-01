@@ -56,32 +56,20 @@
       "computedHash": "e79a2476b2417b228922453478d9505a6b9af19f3a412e560728ce62ed3555ca"
     },
     "defining-concepts": {
-      "source": "Hadden-Industries/agent-skills",
-      "ref": "main",
+      "source": "Hadden-Industries/plugins",
+      "ref": "3087b764a85698b31b555bd6dca5755ac4fa2f00",
       "sourceType": "github",
-      "skillPath": "skills/defining-concepts/SKILL.md",
-      "computedHash": "6e0366270be7e20496be5d9925fc1313a0035809a8cdd58fbf9c369ab736b975"
-    },
-    "find-animation-opportunities": {
-      "source": "emilkowalski/skills",
-      "ref": "main",
-      "sourceType": "github",
-      "skillPath": "skills/find-animation-opportunities/SKILL.md",
-      "computedHash": "6912a27a684feba9dd220349940d8a44e0d7b720cab71042f268a7ed93bf4bab"
+      "skillPath": "defining-concepts/skills/defining-concepts/SKILL.md",
+      "computedHash": "e3da5391105bed60d58dcc318e6480ceeef2e0a3a4a8c8254dff87407ec26807",
+      "commit": "3087b764a85698b31b555bd6dca5755ac4fa2f00"
     },
     "improve-animations": {
       "source": "emilkowalski/skills",
       "ref": "main",
       "sourceType": "github",
       "skillPath": "skills/improve-animations/SKILL.md",
-      "computedHash": "197db8a2e4a2f009ad5aeef57fb9aafbec83f9023bfff269a4bf5ede1106584a"
-    },
-    "review-animations": {
-      "source": "emilkowalski/skills",
-      "ref": "main",
-      "sourceType": "github",
-      "skillPath": "skills/review-animations/SKILL.md",
-      "computedHash": "7d23a794b6cb0191a68485b87d546adc9bb5ea93aa4168b299e2fefeea940790"
+      "computedHash": "07f4fecb0a4b2de6dd90754ce566ed6251536846748c2a7441dd66bc37c50014",
+      "commit": "68bb9f8d35d914dc699e2e2e0540ab88d80f3717"
     },
     "logic-diff": {
       "source": "hyhmrright/logic-lens",

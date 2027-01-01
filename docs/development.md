@@ -48,6 +48,13 @@ Registry minimums track published stable releases when updated.
 The root `picomatch` declaration selects the upstream package.
 Markdown Quality uses its separately named fork in its own dependency path.
 
+Mermaid CLI loads its ZenUML extension even for the editing policy's flowcharts.
+`@zenuml/core@3.50.1` declares an optional peer on `playwright-core@1.57.0` for its standalone CLI.
+Our renderer uses Puppeteer and Playwright's browser selection.
+It never invokes that standalone CLI.
+The root override aligns this one peer with Playwright 1.66.1.
+When changing either version, check whether the override can be removed, then run `npm ls playwright-core --all`, `npm run check:editing-policy` and `npm run check:editing-policy:accessibility`.
+
 A dependency without a stable release uses its explicitly accepted prerelease.
 Local `file:` sources, including the vendored Braces repair, preserve their source identities.
 
@@ -105,6 +112,10 @@ For a deliberate upgrade, add `--upgrade-package NAME`, review the lock diff, re
 
 These are explicit commands with their own effects.
 Ordinary development and contribution do not need them.
+
+The skill lock selects the public `defining-concepts` distribution at the commit for release `defining-concepts-0.1.1`.
+Use the `find` and `review` modes of `improve-animations` for animation discovery and review.
+Reconciliation preserves unrelated local installations, including older standalone skills omitted from the lock.
 
 | Command                                              | Effect                                                                                                                                                                                                                |
 | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

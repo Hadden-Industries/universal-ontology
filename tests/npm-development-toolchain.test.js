@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -6,6 +6,28 @@ import process from "node:process";
 import { parse as parseYaml } from "yaml";
 
 const NPM_BOOTSTRAP_COMMAND = "node scripts/installRepositoryNpm.js";
+
+test("Mermaid's ZenUML peer resolves to Playwright's own core without invalid edges", () => {
+  const { dependencies } = JSON.parse(
+    execFileSync(
+      process.execPath,
+      [process.env.npm_execpath, "ls", "--all", "--json", "playwright-core"],
+      {
+        cwd: new URL("../", import.meta.url),
+        encoding: "utf8",
+        timeout: 30000,
+        windowsHide: true,
+      },
+    ),
+  );
+  const zenUml =
+    dependencies["@mermaid-js/mermaid-cli"].dependencies[
+      "@mermaid-js/mermaid-zenuml"
+    ].dependencies["@zenuml/core"];
+  const core = dependencies.playwright.dependencies["playwright-core"];
+  expect(core.version).toBe(dependencies.playwright.version);
+  expect(zenUml.dependencies["playwright-core"].version).toBe(core.version);
+});
 
 test.each([
   "development-checks.yml",
